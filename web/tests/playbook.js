@@ -531,6 +531,10 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   const pull = prev.slice(); [10, 10.2, 10.4, 10.3, 10.25, 10.2].forEach((c, i) => pull.push(mk('2026-12-03', i, i ? [10, 10.2, 10.4, 10.3, 10.25][i - 1] : 10, c, [3000, 3000, 3000, 800, 600, 500][i])));
   const b = P.chaseCheck(pull, '2026-12-03', 0.5);
   assert.equal(b.verdict, 'ok'); assert.equal(b.checks.location, true); assert.equal(b.checks.volume, true); assert.equal(b.checks.floor, true);
+  // a steady slide under VWAP with nothing below: weak, not extended
+  const slide = prev.slice(); for (let i = 0; i < 12; i++) slide.push(mk('2026-12-03', i, 10 - i * 0.05, 9.95 - i * 0.05, 1000 + i * 50));
+  const w = P.chaseCheck(slide, '2026-12-03', 0.5);
+  assert.equal(w.verdict, 'weak'); assert(w.last < w.vwap); assert.equal(w.waitAt, null);
   // not enough of today's bars, or no ATR: no label
   assert.equal(P.chaseCheck(prev, '2026-12-03', 0.5), null); assert.equal(P.chaseCheck(run, '2026-12-03', null), null);
   ok();

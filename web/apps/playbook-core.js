@@ -822,6 +822,7 @@
        volume:   in a pullback (last close under the session high's bar close) the last 2 bars trade lighter than
                  today's average bar; at the highs, the last bar trades at least 1.5x today's average bar;
        floor:    a support (VWAP or the 5-minute 9-EMA) sits under the last price within 1 x ATR.
+     verdict: "ok" (3+ pass), "extended" (fewer, above VWAP: stretched) or "weak" (fewer, under VWAP: falling, no floor).
      waitAt: the nearer of VWAP and the 9-EMA under the last price, the place to wait for. */
   function chaseCheck(bars5, today, atrD, o) {
     o = Object.assign({ locATR: 0.5, rsiMax: 75, pushVol: 1.5, floorATR: 1 }, o || {});
@@ -841,7 +842,9 @@
       floor: floors.some(f => last - f <= o.floorATR * atrD),
     };
     const pass = Object.values(checks).filter(Boolean).length;
-    return { verdict: pass >= 3 ? "ok" : "extended", pass, checks, last, vwap: +vwap.toFixed(4), ema9: e9 == null ? null : +e9.toFixed(4),
+    // under VWAP with fewer than 3 passes is weakness (no support under it), not a stretch: a different warning
+    const verdict = pass >= 3 ? "ok" : last < vwap ? "weak" : "extended";
+    return { verdict, pass, checks, last, vwap: +vwap.toFixed(4), ema9: e9 == null ? null : +e9.toFixed(4),
       rsi: rsi == null ? null : +rsi.toFixed(1), extATR: +((last - vwap) / atrD).toFixed(2), waitAt: floors.length ? +Math.max(...floors).toFixed(4) : null };
   }
   /* ---------- Day-trade guard (FINRA pattern day trader rule) ----------
