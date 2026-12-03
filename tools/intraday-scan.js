@@ -3,7 +3,8 @@
    READY = ema21 setup + accumulation grade A + gate "go" or "half".
    usage: node tools/intraday-scan.js config.json
    config: { today, watchlist: [symbols, ema21 rule], market: [symbols, any setup + grade A, $1 to $20], dailyFiles: [raw Robinhood day-bar files] | dailyParsed: "map.json", fiveFiles: [raw 5-minute files],
-             vixHistFile, vixNow, stateFile, skip: [symbols to leave out], account, alertLog: optional JSON-lines file of new alerts } */
+             vixHistFile, vixNow, stateFile, skip: [symbols to leave out], account, alertLog: optional JSON-lines file of new alerts,
+             suggestText: optional desk-suggested levels (tools/suggest-levels.js) } */
 const path = require('path'), fs = require('fs');
 globalThis.Engine = require(path.join(__dirname, '../web/engine.js'));
 const E = Engine, P = require(path.join(__dirname, '../web/apps/playbook-core.js'));
@@ -71,20 +72,24 @@ const fresh = ready.filter(r => !state.alerted.includes(r.sym));
 state.alerted.push(...fresh.map(r => r.sym));
 /* Levels watch: cfg.levelsText is the user's pasted day-trading plan. Uses completed 5-minute bars only; any price. */
 const nowMs = cfg.nowMs || Date.now(), alertable = e => (e.k === 'brk' && e.state === 'held') || (e.k.startsWith('pb') && e.state === 'held') || e.k === 'lost' || e.k.startsWith('tgt');
-const levels = P.parseLevels(cfg.levelsText || '').map(lv => {
+/* cfg.suggestText (optional): the desk's suggested list (tools/suggest-levels.js), watched beside the user's own;
+   a symbol on both uses the user's levels. Its rows and alerts carry suggested: true. */
+const mine = P.parseLevels(cfg.levelsText || ''), mineSyms = new Set(mine.map(l => l.sym));
+const sugg = P.parseLevels(cfg.suggestText || '').filter(l => !mineSyms.has(l.sym)).map(l => Object.assign(l, { suggested: true }));
+const levels = [...mine, ...sugg].map(lv => {
   const f = five.find(x => x.symbol === lv.sym);
   const b = f ? E.parseBars(f.bars.filter(x => !x.interpolated && x.begins_at.slice(0, 10) === TODAY)).filter(x => x.t + 300000 <= nowMs) : [];
-  const st = P.levelState(b, lv); return { sym: lv.sym, brk: lv.brk, last: st.last, events: st.events, chase: chaseFor(lv.sym) };
+  const st = P.levelState(b, lv); return { sym: lv.sym, suggested: !!lv.suggested, brk: lv.brk, last: st.last, events: st.events, chase: chaseFor(lv.sym) };
 });
 state.levels = state.levels || [];
 const newLevels = [];
-for (const l of levels) for (const e of l.events.filter(alertable)) { const key = l.sym + '|' + e.k + '|' + e.state; if (!state.levels.includes(key)) { state.levels.push(key); newLevels.push(Object.assign({ sym: l.sym }, e)); } }
+for (const l of levels) for (const e of l.events.filter(alertable)) { const key = l.sym + '|' + e.k + '|' + e.state; if (!state.levels.includes(key)) { state.levels.push(key); newLevels.push(Object.assign({ sym: l.sym, suggested: l.suggested }, e)); } }
 if (cfg.stateFile) fs.writeFileSync(cfg.stateFile, JSON.stringify(state));
 /* cfg.alertLog (optional): one JSON line per new alert with its chase label, to compare "ok" with "extended" later. */
 if (cfg.alertLog) {
   const lab = c => c ? { verdict: c.verdict, pass: c.pass, extATR: c.extATR, rsi: c.rsi, waitAt: c.waitAt } : null, at = new Date(nowMs0).toISOString();
   const lines = [...fresh.map(r => ({ at, date: TODAY, sym: r.sym, kind: 'ready', setups: r.setups, list: r.list, px: r.last, entry: r.entry, stop: r.stop, target: r.target, chase: lab(r.chase) })),
-    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase) }; })];
+    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase) }; })];
   if (lines.length) fs.appendFileSync(cfg.alertLog, lines.map(x => JSON.stringify(x)).join('\n') + '\n');
 }
 const sb = spy[spy.length - 1], sp = spy[spy.length - 2];

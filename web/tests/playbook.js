@@ -539,4 +539,35 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.equal(P.chaseCheck(prev, '2026-12-03', 0.5), null); assert.equal(P.chaseCheck(run, '2026-12-03', null), null);
   ok();
 }
+{ // suggested levels: screen movers, write levels in the user's format, read them back
+  const rows = [
+    { symbol: 'AAA', open: 1.0, high: 1.6, low: 0.95, close: 1.55, volume: 5e6, change_ratio: 0.55 },   // strong close, big trade
+    { symbol: 'BBB', open: 2.0, high: 3.0, low: 1.9, close: 2.0, volume: 5e6, change_ratio: 0.12 },     // faded to the low
+    { symbol: 'CCC', open: 5.0, high: 5.6, low: 4.9, close: 5.5, volume: 1e5, change_ratio: 0.11 },     // too little trading
+    { symbol: 'DDD', open: 30, high: 34, low: 29, close: 33.8, volume: 5e6, change_ratio: 0.15 },       // over $20
+    { symbol: 'EEE', open: 4.0, high: 4.4, low: 3.9, close: 4.35, volume: 2e6, change_ratio: 0.03 },    // up too little
+    { symbol: 'AAA', open: 1, high: 1, low: 1, close: 1, volume: 1, change_ratio: 1 },                   // duplicate row
+  ];
+  const s = P.screenMovers(rows);
+  assert.deepEqual(s.map(r => r.sym), ['AAA']); near(s[0].pos, 0.6 / 0.65, 1e-9);
+  // 40 quiet days around 1.00, a higher swing high at 1.90 twenty days back, then today's breakout bar
+  const b = []; for (let i = 0; i < 40; i++) b.push({ t: i * 864e5, d: 'd' + String(i).padStart(2, '0'), o: 1, h: i === 20 ? 1.9 : 1.05, l: 0.95, c: 1, v: 1e6 });
+  b.push({ t: 40 * 864e5, d: 'd40', o: 1.0, h: 1.6, l: 0.95, c: 1.55, v: 5e6 });
+  const lv = P.suggestLevels(b);
+  assert.equal(lv.brk, 1.6); assert.equal(lv.res[0], 1.6);
+  assert(lv.sup.length === 3 && lv.sup.every(v => v < 1.55) && lv.sup[0] > lv.sup[1] && lv.sup[1] > lv.sup[2], 'three supports under the close, highest first');
+  assert(lv.tgt[0] > lv.brk && lv.tgt[1] > lv.tgt[0] && lv.tgt[2] > lv.tgt[1], 'targets above the break, rising');
+  for (let k = 1; k < 3; k++) assert(lv.sup[k - 1] - lv.sup[k] >= 0.25 * lv.atr - 1e-9, 'supports spaced 0.25 ATR');
+  assert.equal(P.suggestLevels(b.slice(0, 10)), null);
+  // a split-scarred history (prices thousands of times higher until recently): no negative or far-off levels
+  const sc = []; for (let i = 0; i < 30; i++) { const p = i < 25 ? 5000 / (i + 1) : 2; sc.push({ t: i * 864e5, d: 's' + String(i).padStart(2, '0'), o: p, h: p * 1.05, l: p * 0.95, c: p, v: 1e6 }); }
+  sc.push({ t: 30 * 864e5, d: 's30', o: 1.97, h: 2.15, l: 1.78, c: 2.04, v: 4e6 });
+  const sl = P.suggestLevels(sc);
+  assert(sl.sup.every(v => v > 0.3 * 2.04), 'supports stay above 30% of the price'); assert(sl.tgt[2] <= 2.15 + 2 * 0.35 * 2.04 + 0.01, 'targets within the ATR cap (to the cent)');
+  // the text block parses back to the same levels (what the scan will read)
+  const back = P.parseLevels('SUGGESTED WATCHLIST\n\n' + P.levelsText('AAA', lv, '+55%, risk high'))[0];
+  assert.equal(back.sym, 'AAA'); assert.equal(back.ref, 1.55); assert.equal(back.brk, lv.brk);
+  assert.deepEqual(back.pb, lv.pb); assert.deepEqual(back.sup, lv.sup); assert.deepEqual(back.tgt, lv.tgt);
+  ok();
+}
 console.log('playbook tests passed:', n);

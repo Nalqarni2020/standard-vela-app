@@ -847,6 +847,49 @@
     return { verdict, pass, checks, last, vwap: +vwap.toFixed(4), ema9: e9 == null ? null : +e9.toFixed(4),
       rsi: rsi == null ? null : +rsi.toFixed(1), extATR: +((last - vwap) / atrD).toFixed(2), waitAt: floors.length ? +Math.max(...floors).toFixed(4) : null };
   }
+  /* ---------- Suggested levels: a next-day plan for stocks the user did not list ----------
+     screenMovers: picks candidates from mover rows ({symbol, open, high, low, close|price, volume, change_ratio}).
+     Keeps $minPx to $maxPx, up at least minChg, closed in the top part of the day's range (closePos), and at least
+     minDollar of trading; ranks by dollars traded. */
+  function screenMovers(rows, o) {
+    o = Object.assign({ minPx: 0.2, maxPx: 20, minChg: 0.10, closePos: 0.6, minDollar: 2e6, max: 8 }, o || {});
+    const seen = new Set();
+    return (rows || []).map(r => {
+      const c = +(r.close ?? r.price), h = +r.high, l = +r.low, v = +r.volume, chg = +r.change_ratio;
+      return { sym: r.symbol, o: +r.open, h, l, c, v, chg, pos: h > l ? (c - l) / (h - l) : 1, dollar: c * v };
+    }).filter(r => /^[A-Z][A-Z0-9.]{0,9}$/.test(r.sym || "") && !/USD$/.test(r.sym) && !seen.has(r.sym) && seen.add(r.sym)
+      && r.c >= o.minPx && r.c <= o.maxPx && r.chg >= o.minChg && r.pos >= o.closePos && r.dollar >= o.minDollar)
+      .sort((p, q) => q.dollar - p.dollar).slice(0, o.max);
+  }
+  /* suggestLevels: levels in the user's own format from a stock's daily bars (today's completed bar last).
+     break = today's high; resistance = today's high and the next swing high of the last 60 sessions (or high + 0.5 ATR);
+     supports / pullback entries = the three highest of today's low, today's midpoint, yesterday's close and high,
+     the 9- and 21-day EMAs and the 20-day average that sit under the close, at least 0.25 ATR apart;
+     targets = high + 0.5, 1 and 2 ATR (target 1 moves to the swing high when that sits 0.25 to 1 ATR above). */
+  function suggestLevels(b, o) {
+    o = Object.assign({ gap: 0.25 }, o || {});
+    if (!b || b.length < 15) return null;
+    // ATR capped at 35% of the price: split-scarred histories (huge reverse splits) inflate it past any usable level
+    const i = b.length - 1, t = b[i], x = prep(b), a = Math.min(x.atr[i], 0.35 * t.c); if (!(a > 0)) return null;
+    const r = v => +v.toFixed(t.c < 1 ? 3 : 2), h = t.h, c = t.c;
+    const prior = b.slice(Math.max(0, i - 60), i).map(z => z.h).filter(v => v > h + o.gap * a);
+    const swing = prior.length ? Math.min(...prior) : null;
+    const cand = [[t.l, "today's low"], [(t.h + t.l) / 2, "today's midpoint"], [b[i - 1].c, "yesterday's close"], [b[i - 1].h, "yesterday's high"],
+      [x.e9[i], "9-day EMA"], [x.e21[i], "21-day EMA"], [x.s20[i], "20-day average"]].filter(z => z[0] != null && z[0] < c).sort((p, q) => q[0] - p[0]);
+    const sup = []; for (const z of cand) if (sup.length < 3 && sup.every(s => s[0] - z[0] >= o.gap * a)) sup.push(z);
+    while (sup.length < 3) { const v = (sup.length ? sup[sup.length - 1][0] : c) - 0.5 * a; if (v < 0.3 * c) break; sup.push([v, "0.5 ATR lower"]); }
+    const t1 = swing != null && swing <= h + a ? swing : h + 0.5 * a;
+    const lv = { sym: null, ref: r(c), brk: r(h), sup: sup.map(z => r(z[0])), res: [r(h), r(swing != null ? swing : h + 0.5 * a)], pb: sup.map(z => r(z[0])),
+      tgt: [r(t1), r(Math.max(h + a, t1 + 0.25 * a)), r(h + 2 * a)], why: { brk: "today's high", sup: sup.map(z => z[1]), t1: swing != null && swing <= h + a ? "swing high" : "high + 0.5 ATR" }, atr: a };
+    return lv;
+  }
+  /* levelsText: one block in the user's pasted format, so parseLevels reads it back unchanged. */
+  function levelsText(sym, lv, note) {
+    const $ = v => "$" + v;
+    return [`$${sym} ${$(lv.ref)}${note ? "  (" + note + ")" : ""}`, `SUPPORT: ${lv.sup.map($).join(" / ")}`, `RESISTANCE: ${lv.res.map($).join(" / ")}`,
+      `BREAK & HOLD ABOVE: ${$(lv.brk)}`, ...lv.pb.map((p, k) => `PULLBACK ENTRY ${k + 1}: ${$(p)}`),
+      `TARGET 1: ${$(lv.tgt[0])}`, `TARGET 2: ${$(lv.tgt[1])}`, `EXTENDED TARGET: ${$(lv.tgt[2])}+`].join("\n");
+  }
   /* ---------- Day-trade guard (FINRA pattern day trader rule) ----------
      orders: [{symbol, side:"buy"|"sell", qty, t (ms)}] for ONE margin account. A day trade = shares bought and sold on the
      same New York day (buys then sells = one day trade however many orders; each later re-buy and sell that day = another).
@@ -942,6 +985,6 @@
     return { n: t.length, wins: w.length, losses: l.length, winMae, winMaeATR, lossMaeMedian: q(l.map(z => z.ex.mae), 0.5),
       upFirst: upFirst.length, keptMedian: q(kept, 0.5), gaveBackMedian: q(w.map(z => z.ex.gaveBack), 0.5) };
   }
-  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, chaseCheck, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
+  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
   if (typeof module !== "undefined" && module.exports) module.exports = PB; else root.Playbook = PB;
 })(typeof self !== "undefined" ? self : globalThis);
