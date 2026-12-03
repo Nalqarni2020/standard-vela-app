@@ -3,7 +3,7 @@
    READY = ema21 setup + accumulation grade A + gate "go" or "half".
    usage: node tools/intraday-scan.js config.json
    config: { today, watchlist: [symbols, ema21 rule], market: [symbols, any setup + grade A, $1 to $20], dailyFiles: [raw Robinhood day-bar files] | dailyParsed: "map.json", fiveFiles: [raw 5-minute files],
-             vixHistFile, vixNow, stateFile, skip: [symbols to leave out], account } */
+             vixHistFile, vixNow, stateFile, skip: [symbols to leave out], account, alertLog: optional JSON-lines file of new alerts } */
 const path = require('path'), fs = require('fs');
 globalThis.Engine = require(path.join(__dirname, '../web/engine.js'));
 const E = Engine, P = require(path.join(__dirname, '../web/apps/playbook-core.js'));
@@ -26,9 +26,11 @@ const syms = Object.keys(bars).filter(s => !skip.has(s) && live[s]);
 const sets = syms.filter(s => bars[s].length >= 60).map(s => ({ sym: s, bars: bars[s], x: P.prep(bars[s]) }));
 P.rsRankSeries(sets);
 /* Groups: the watchlist uses the ema21-only rule; the market list ($1 to $20, most traded) uses any setup with grade A.
-   cfg.market: symbols of the market list (optional). Breadth for the gate comes from the watchlist only, as in the daily report. */
+   cfg.market: symbols of the market list (optional). Breadth for the gate (share of names above their 50-day average)
+   comes from the watchlist and the market list together: a short watchlist alone (under 10 names) left breadth out
+   and lifted the gate a step. */
 const mkt = new Set(cfg.market || []), watchSyms = new Set(cfg.watchlist ? cfg.watchlist : syms.filter(s => !mkt.has(s)));
-const ok50 = sets.filter(z => watchSyms.has(z.sym) && z.x.s50[z.bars.length - 1] != null);
+const ok50 = sets.filter(z => (watchSyms.has(z.sym) || mkt.has(z.sym)) && z.x.s50[z.bars.length - 1] != null);
 const pct50 = ok50.length >= 10 ? ok50.filter(z => z.bars[z.bars.length - 1].c > z.x.s50[z.bars.length - 1]).length / ok50.length : null;
 const g = P.gate(spy, vix, pct50); if (cfg.testGate) g.verdict = cfg.testGate;   // testGate: tests only
 const open = g.verdict === 'go' || g.verdict === 'half';
@@ -53,6 +55,16 @@ for (const z of sets) {
   if (row.grade === 'A' && open) ready.push(row); else watch.push(Object.assign(row, { why: row.grade !== 'A' ? 'grade ' + row.grade : 'gate ' + g.verdict }));
 }
 ready.sort((p, q) => q.score - p.score); watch.sort((p, q) => (q.score || 0) - (p.score || 0));
+/* Chase check (a label, never a rule): is the price stretched too far above VWAP / the 5-minute 9-EMA to buy now? */
+const nowMs0 = cfg.nowMs || Date.now(), chaseMemo = {};
+const chaseFor = s => {
+  if (s in chaseMemo) return chaseMemo[s];
+  const f = five.find(x => x.symbol === s), d = bars[s];
+  const b5 = f ? E.parseBars(f.bars.filter(x => !x.interpolated)).filter(x => x.t + 300000 <= nowMs0) : [];
+  const atrD = d && d.length > 15 ? P.prep(d).atr[d.length - 2] : null;   // yesterday's daily ATR(14)
+  return (chaseMemo[s] = P.chaseCheck(b5, TODAY, atrD));
+};
+for (const r of [...ready, ...watch]) r.chase = chaseFor(r.sym);
 let state = { date: TODAY, alerted: [] };
 try { const s = JSON.parse(fs.readFileSync(cfg.stateFile, 'utf8')); if (s.date === TODAY) state = s; } catch (e) {}
 const fresh = ready.filter(r => !state.alerted.includes(r.sym));
@@ -62,12 +74,19 @@ const nowMs = cfg.nowMs || Date.now(), alertable = e => (e.k === 'brk' && e.stat
 const levels = P.parseLevels(cfg.levelsText || '').map(lv => {
   const f = five.find(x => x.symbol === lv.sym);
   const b = f ? E.parseBars(f.bars.filter(x => !x.interpolated && x.begins_at.slice(0, 10) === TODAY)).filter(x => x.t + 300000 <= nowMs) : [];
-  const st = P.levelState(b, lv); return { sym: lv.sym, brk: lv.brk, last: st.last, events: st.events };
+  const st = P.levelState(b, lv); return { sym: lv.sym, brk: lv.brk, last: st.last, events: st.events, chase: chaseFor(lv.sym) };
 });
 state.levels = state.levels || [];
 const newLevels = [];
 for (const l of levels) for (const e of l.events.filter(alertable)) { const key = l.sym + '|' + e.k + '|' + e.state; if (!state.levels.includes(key)) { state.levels.push(key); newLevels.push(Object.assign({ sym: l.sym }, e)); } }
 if (cfg.stateFile) fs.writeFileSync(cfg.stateFile, JSON.stringify(state));
+/* cfg.alertLog (optional): one JSON line per new alert with its chase label, to compare "ok" with "extended" later. */
+if (cfg.alertLog) {
+  const lab = c => c ? { verdict: c.verdict, pass: c.pass, extATR: c.extATR, rsi: c.rsi, waitAt: c.waitAt } : null, at = new Date(nowMs0).toISOString();
+  const lines = [...fresh.map(r => ({ at, date: TODAY, sym: r.sym, kind: 'ready', setups: r.setups, list: r.list, px: r.last, entry: r.entry, stop: r.stop, target: r.target, chase: lab(r.chase) })),
+    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase) }; })];
+  if (lines.length) fs.appendFileSync(cfg.alertLog, lines.map(x => JSON.stringify(x)).join('\n') + '\n');
+}
 const sb = spy[spy.length - 1], sp = spy[spy.length - 2];
 console.log(JSON.stringify({ today: TODAY, asOf: live.SPY && live.SPY.at, gate: { verdict: g.verdict, score: g.score, sizeMult: +g.sizeMult.toFixed(2) }, vix: cfg.vixNow,
   spy: { last: sb.c, chg: +((sb.c / sp.c - 1) * 100).toFixed(2) }, ready, newReady: fresh.map(r => r.sym), watch, levels, newLevels, scanned: sets.length, thin: thin.length }, null, 1));

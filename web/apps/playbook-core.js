@@ -813,6 +813,37 @@
     (lv.tgt || []).forEach((t, k) => { if (hi >= t) ev.push({ k: "tgt" + (k + 1), state: "reached", level: t }); });
     return { last, hi, lo, events: ev };
   }
+  /* chaseCheck: is the price stretched too far to buy now? A label only, never a rule (untested; see the alert log).
+     bars5: 5-minute bars, oldest first, the earlier session included so the 9-EMA and RSI(14) have a warm-up;
+     today = the session date (YYYY-MM-DD, New York); atrD = the stock's daily ATR(14) on yesterday's bar.
+     Four checks (the anti-chasing playbook's pre-buy list), "ok" when at least 3 pass:
+       location: the last price is at most 0.5 x ATR above the session VWAP;
+       momentum: the 5-minute RSI(14) is under 75;
+       volume:   in a pullback (last close under the session high's bar close) the last 2 bars trade lighter than
+                 today's average bar; at the highs, the last bar trades at least 1.5x today's average bar;
+       floor:    a support (VWAP or the 5-minute 9-EMA) sits under the last price within 1 x ATR.
+     waitAt: the nearer of VWAP and the 9-EMA under the last price, the place to wait for. */
+  function chaseCheck(bars5, today, atrD, o) {
+    o = Object.assign({ locATR: 0.5, rsiMax: 75, pushVol: 1.5, floorATR: 1 }, o || {});
+    const b = (bars5 || []).filter(x => x && isFinite(x.c) && isFinite(x.t));
+    const tb = b.filter(x => En().ny(x.t).date === today);
+    if (tb.length < 2 || !(atrD > 0)) return null;
+    const c = b.map(x => x.c), last = c[c.length - 1];
+    const vwap = En().sessionVWAP(tb).pop(), e9 = En().ema(c, 9).pop(), rsi = En().rsi(c, 14).pop();
+    const avgV = tb.reduce((s, x) => s + x.v, 0) / tb.length;
+    const hiBar = tb.reduce((m, x) => (x.h > m.h ? x : m), tb[0]), atHigh = last >= hiBar.c;
+    const r2 = tb.slice(-2), lastV = tb[tb.length - 1].v;
+    const floors = [vwap, e9].filter(x => x != null && x < last);
+    const checks = {
+      location: last - vwap <= o.locATR * atrD,
+      momentum: rsi == null ? true : rsi < o.rsiMax,
+      volume: atHigh ? lastV >= o.pushVol * avgV : r2.reduce((s, x) => s + x.v, 0) / r2.length < avgV,
+      floor: floors.some(f => last - f <= o.floorATR * atrD),
+    };
+    const pass = Object.values(checks).filter(Boolean).length;
+    return { verdict: pass >= 3 ? "ok" : "extended", pass, checks, last, vwap: +vwap.toFixed(4), ema9: e9 == null ? null : +e9.toFixed(4),
+      rsi: rsi == null ? null : +rsi.toFixed(1), extATR: +((last - vwap) / atrD).toFixed(2), waitAt: floors.length ? +Math.max(...floors).toFixed(4) : null };
+  }
   /* ---------- Day-trade guard (FINRA pattern day trader rule) ----------
      orders: [{symbol, side:"buy"|"sell", qty, t (ms)}] for ONE margin account. A day trade = shares bought and sold on the
      same New York day (buys then sells = one day trade however many orders; each later re-buy and sell that day = another).
@@ -908,6 +939,6 @@
     return { n: t.length, wins: w.length, losses: l.length, winMae, winMaeATR, lossMaeMedian: q(l.map(z => z.ex.mae), 0.5),
       upFirst: upFirst.length, keptMedian: q(kept, 0.5), gaveBackMedian: q(w.map(z => z.ex.gaveBack), 0.5) };
   }
-  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
+  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, chaseCheck, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
   if (typeof module !== "undefined" && module.exports) module.exports = PB; else root.Playbook = PB;
 })(typeof self !== "undefined" ? self : globalThis);

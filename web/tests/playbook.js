@@ -519,4 +519,20 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.equal(rep.n, 3); assert.equal(rep.wins, 2); assert.equal(rep.losses, 1); assert.equal(rep.upFirst, 1);
   ok();
 }
+{ // chase check: a label for "stretched too far to buy now"
+  const mk = (day, i, o, c, v) => ({ t: Date.parse(day + 'T14:30:00Z') + i * 300000, o, h: Math.max(o, c) + 0.01, l: Math.min(o, c) - 0.01, c, v });
+  const prev = []; for (let i = 0; i < 30; i++) prev.push(mk('2026-12-02', i, 10, 10, 1000));
+  // a vertical run: every bar higher on rising volume, far above VWAP, RSI pinned high -> extended
+  const run = prev.slice(); for (let i = 0; i < 12; i++) run.push(mk('2026-12-03', i, 10 + i * 0.1, 10.1 + i * 0.1, 1000 + i * 100));
+  const a = P.chaseCheck(run, '2026-12-03', 0.5);
+  assert.equal(a.verdict, 'extended'); assert.equal(a.checks.location, false); assert.equal(a.checks.momentum, false); assert(a.rsi >= 75);
+  assert(a.extATR > 0.5); assert(a.waitAt != null && a.waitAt < a.last, 'points to a floor under the price');
+  // a push, then a light-volume pullback that sits on VWAP -> ok
+  const pull = prev.slice(); [10, 10.2, 10.4, 10.3, 10.25, 10.2].forEach((c, i) => pull.push(mk('2026-12-03', i, i ? [10, 10.2, 10.4, 10.3, 10.25][i - 1] : 10, c, [3000, 3000, 3000, 800, 600, 500][i])));
+  const b = P.chaseCheck(pull, '2026-12-03', 0.5);
+  assert.equal(b.verdict, 'ok'); assert.equal(b.checks.location, true); assert.equal(b.checks.volume, true); assert.equal(b.checks.floor, true);
+  // not enough of today's bars, or no ATR: no label
+  assert.equal(P.chaseCheck(prev, '2026-12-03', 0.5), null); assert.equal(P.chaseCheck(run, '2026-12-03', null), null);
+  ok();
+}
 console.log('playbook tests passed:', n);
