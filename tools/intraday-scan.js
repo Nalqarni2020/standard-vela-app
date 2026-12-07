@@ -4,7 +4,8 @@
    usage: node tools/intraday-scan.js config.json
    config: { today, watchlist: [symbols, ema21 rule], market: [symbols, any setup + grade A, $1 to $20], dailyFiles: [raw Robinhood day-bar files] | dailyParsed: "map.json", fiveFiles: [raw 5-minute files],
              vixHistFile, vixNow, stateFile, skip: [symbols to leave out], account, alertLog: optional JSON-lines file of new alerts,
-             suggestText: optional desk-suggested levels (tools/suggest-levels.js) } */
+             suggestText: optional desk-suggested levels (tools/suggest-levels.js),
+             floats: optional {SYM: {float, shares}} or a path to that JSON, for float turnover } */
 const path = require('path'), fs = require('fs');
 globalThis.Engine = require(path.join(__dirname, '../web/engine.js'));
 const E = Engine, P = require(path.join(__dirname, '../web/apps/playbook-core.js'));
@@ -89,7 +90,7 @@ const swing = levels.map(l => {
   const d = (bars[l.sym] || []).filter(x => x.d < TODAY), r = d.length > 20 ? P.swingSetups(d) : null, px = l.last;
   if (!r || px == null) return { sym: l.sym, suggested: l.suggested, setups: r, last: px, events: [] };
   const ev = [];
-  if (r.breakout && px > r.breakout.trigger) ev.push({ k: 'sw2', state: px > r.breakout.trigger + r.atr ? 'well above (over 1 ATR): chase risk' : 'above, confirm at the close', level: r.breakout.trigger, stop: r.breakout.stop });
+  if (r.breakout && px > r.breakout.trigger) ev.push({ k: 'sw2', state: px > r.breakout.trigger + r.atr ? 'well above (over 1 ATR): chase risk' : 'day 1: above the trigger (needs a close above, then a hold tomorrow)', level: r.breakout.trigger, stop: r.breakout.stop });
   if (px >= r.base.lo && px <= r.base.hi) ev.push({ k: 'sw1', state: 'in the base zone', level: r.base.hi, stop: r.base.stop });
   if (px < r.base.stop) ev.push({ k: 'swStop', state: 'under the base stop', level: r.base.stop });
   return { sym: l.sym, suggested: l.suggested, last: px, events: ev, setups: { atr: +r.atr.toFixed(4),
@@ -99,15 +100,36 @@ const swing = levels.map(l => {
 state.levels = state.levels || [];
 const newLevels = [];
 for (const l of levels) for (const e of l.events.filter(alertable)) { const key = l.sym + '|' + e.k + '|' + e.state; if (!state.levels.includes(key)) { state.levels.push(key); newLevels.push(Object.assign({ sym: l.sym, suggested: l.suggested }, e)); } }
+/* Float turnover, follow-through and risk sizing on every level and swing event.
+   turnover: today's volume so far / the shares free to trade ("flipping" at 1x or more).
+   ft: day 2 of a setup 2 signal (yesterday closed above its trigger): "holding" or "failed".
+   size: shares for 1% account risk (times the gate's size multiplier, at most 25% of the account), buying at the
+   last price with the event's stop; level events use the next plan level under the price as the stop. */
+const floats = typeof cfg.floats === 'string' ? JSON.parse(fs.readFileSync(cfg.floats, 'utf8')) : (cfg.floats || {});
+const volToday = sym => { const f = five.find(x => x.symbol === sym); return f ? f.bars.filter(x => !x.interpolated && x.begins_at.slice(0, 10) === TODAY).reduce((a, x) => a + +x.volume, 0) : null; };
+const turnover = sym => { const fl = floats[sym] || {}, t = P.floatTurnover(volToday(sym), fl.float, fl.shares); return t && { x: +t.x.toFixed(2), flag: t.flag }; };
+const size = (px, stop) => { if (!(px > 0) || !(stop > 0) || stop >= px) return null; const pl = P.sizePlan({ account: cfg.account || 0, riskPct: 0.01, mult: g.sizeMult, entry: px, stop, capPct: 0.25 });
+  return { shares: pl.shares, stop: +stop.toFixed(4), riskPerShare: +(px - stop).toFixed(4), riskDollars: +(pl.riskDollars || 0).toFixed(2), limitedBy: pl.limitedBy }; };
+const planStop = (lv, px) => { const under = [...(lv.sup || []), ...(lv.pb || [])].filter(v => v < px).sort((a, b) => b - a); return under.length ? under[0] : null; };
+const plans = new Map([...mine, ...sugg].map(l => [l.sym, l]));
+for (const w of swing) {
+  const d = (bars[w.sym] || []).filter(x => x.d < TODAY), ft = w.last != null ? P.followThrough(d, w.last) : null;
+  w.turnover = turnover(w.sym); w.followThrough = ft;
+  if (ft) w.events.push({ k: 'sw2ft', state: ft.state === 'holding' ? 'day 2 holding above the trigger (confirm at the close)' : 'day 2 failed: back under the trigger', level: ft.trigger, stop: ft.stop, ftState: ft.state });
+  for (const e of w.events) if (e.k !== 'swStop' && !(e.k === 'sw2ft' && e.ftState === 'failed')) e.size = size(w.last, e.stop);
+}
+for (const e of newLevels) { const l = levels.find(x => x.sym === e.sym), lv = plans.get(e.sym), px = l && l.last;
+  e.turnover = turnover(e.sym); if ((e.k === 'brk' || e.k.startsWith('pb')) && lv && px != null) e.size = size(px, planStop(lv, px)); }
+for (const l of levels) l.turnover = turnover(l.sym);
 const newSwing = [];
-for (const w of swing) for (const e of w.events) { const key = w.sym + '|' + e.k; if (!state.levels.includes(key)) { state.levels.push(key); newSwing.push(Object.assign({ sym: w.sym, suggested: w.suggested }, e)); } }
+for (const w of swing) for (const e of w.events) { const key = w.sym + '|' + e.k + (e.ftState ? '|' + e.ftState : ''); if (!state.levels.includes(key)) { state.levels.push(key); newSwing.push(Object.assign({ sym: w.sym, suggested: w.suggested }, e)); } }
 if (cfg.stateFile) fs.writeFileSync(cfg.stateFile, JSON.stringify(state));
 /* cfg.alertLog (optional): one JSON line per new alert with its chase label, to compare "ok" with "extended" later. */
 if (cfg.alertLog) {
   const lab = c => c ? { verdict: c.verdict, pass: c.pass, extATR: c.extATR, rsi: c.rsi, waitAt: c.waitAt } : null, at = new Date(nowMs0).toISOString();
   const lines = [...fresh.map(r => ({ at, date: TODAY, sym: r.sym, kind: 'ready', setups: r.setups, list: r.list, px: r.last, entry: r.entry, stop: r.stop, target: r.target, chase: lab(r.chase) })),
-    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase) }; }),
-    ...newSwing.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, source: 'swing', kind: e.k, state: e.state, level: e.level, stop: e.stop, px: l && l.last, chase: lab(l && l.chase) }; })];
+    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase), turnover: e.turnover || null, shares: e.size ? e.size.shares : null }; }),
+    ...newSwing.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, source: 'swing', kind: e.k, state: e.state, level: e.level, stop: e.stop, px: l && l.last, chase: lab(l && l.chase), turnover: (swing.find(w => w.sym === e.sym) || {}).turnover || null, shares: e.size ? e.size.shares : null }; })];
   if (lines.length) fs.appendFileSync(cfg.alertLog, lines.map(x => JSON.stringify(x)).join('\n') + '\n');
 }
 const sb = spy[spy.length - 1], sp = spy[spy.length - 2];

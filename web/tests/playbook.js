@@ -618,4 +618,18 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.equal(P.swingSetups(b.slice(0, 10)), null);
   ok();
 }
+{ // float turnover (smaller of float and shares) and the day-2 follow-through of a setup 2 signal
+  const tw = P.floatTurnover(69.9e6, 44.5e6, 3.76e6); near(tw.x, 18.6, 0.05); assert.equal(tw.flag, 'flipping');
+  assert.equal(P.floatTurnover(2e6, 10e6, 12e6).flag, 'normal'); assert.equal(P.floatTurnover(4e6, 10e6).flag, 'heavy');
+  assert.equal(P.floatTurnover(1e6, null, null), null);
+  const b = []; const add = (h, l, c) => b.push({ t: b.length * 864e5, d: 'd' + String(b.length).padStart(3, '0'), o: c, h, l, c, v: 1e6 });
+  for (let k = 0; k < 20; k++) add(5.2, 4.8, 5);
+  add(6.0, 5.6, 5.8); add(5.6, 5.2, 5.4); add(5.4, 5.0, 5.2); add(5.2, 4.8, 5); add(5.1, 4.7, 4.9);
+  const trig = P.swingSetups(b).breakout.trigger;
+  add(trig + 0.5, 4.9, trig + 0.2);                          // yesterday: a close above the trigger
+  const f = P.followThrough(b, trig + 0.1); assert.equal(f.state, 'holding'); near(f.trigger, trig, 1e-9);
+  assert.equal(P.followThrough(b, trig - 0.1).state, 'failed');
+  b[b.length - 1].c = trig - 0.1; assert.equal(P.followThrough(b, trig + 0.1), null, 'no signal yesterday');
+  ok();
+}
 console.log('playbook tests passed:', n);

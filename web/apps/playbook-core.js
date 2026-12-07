@@ -890,6 +890,27 @@
       base: { lo, hi: zHi, date: b[lj].d, stop: lo - o.stop * a, targets: tg(zHi), extPct: ext, extended: ext > o.ext },
       breakout: trig == null ? null : { trigger: trig, stop: trig - o.stop * a, targets: tg(trig), closedAbove: c > trig } };
   }
+  /* floatTurnover: today's volume as a multiple of the shares free to trade. The float can lag a reverse split or
+     new shares (TWG listed a 44.5M float with 3.8M shares outstanding), so the smaller of float and shares is used.
+     flag: "flipping" at 1x or more (the same shares are changing hands: buyers may be gone tomorrow), "heavy" at
+     0.3x or more, else "normal"; null when neither count is known. */
+  function floatTurnover(volume, float, shares) {
+    const f = [float, shares].map(Number).filter(v => v > 0), base = f.length ? Math.min(...f) : null;
+    if (!base || !(volume >= 0)) return null;
+    const x = volume / base;
+    return { x, base, flag: x >= 1 ? "flipping" : x >= 0.3 ? "heavy" : "normal" };
+  }
+  /* followThrough: the day after a setup 2 signal. daily = completed daily bars (oldest first, today excluded);
+     yesterday's trigger comes from swingSetups on the bars before yesterday. If yesterday CLOSED above it, today is
+     day 2: "holding" while the live price stays above the trigger (confirmed at today's close), "failed" under it.
+     Returns null when yesterday was not a signal day. */
+  function followThrough(daily, live, o) {
+    const d = (daily || []).filter(x => x && isFinite(x.c));
+    if (d.length < 22 || !(live > 0)) return null;
+    const r = swingSetups(d.slice(0, -1), o), y = d[d.length - 1];
+    if (!r || !r.breakout || !(y.c > r.breakout.trigger)) return null;
+    return { trigger: r.breakout.trigger, stop: r.breakout.stop, signalDate: y.d, signalClose: y.c, state: live > r.breakout.trigger ? "holding" : "failed" };
+  }
   /* chaseCheck: is the price stretched too far to buy now? A label only, never a rule (untested; see the alert log).
      bars5: 5-minute bars, oldest first, the earlier session included so the 9-EMA and RSI(14) have a warm-up;
      today = the session date (YYYY-MM-DD, New York); atrD = the stock's daily ATR(14) on yesterday's bar.
@@ -1062,6 +1083,6 @@
     return { n: t.length, wins: w.length, losses: l.length, winMae, winMaeATR, lossMaeMedian: q(l.map(z => z.ex.mae), 0.5),
       upFirst: upFirst.length, keptMedian: q(kept, 0.5), gaveBackMedian: q(w.map(z => z.ex.gaveBack), 0.5) };
   }
-  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, dilutionFlags, swingSetups, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
+  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, dilutionFlags, swingSetups, floatTurnover, followThrough, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
   if (typeof module !== "undefined" && module.exports) module.exports = PB; else root.Playbook = PB;
 })(typeof self !== "undefined" ? self : globalThis);
