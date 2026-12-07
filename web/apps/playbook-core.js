@@ -798,7 +798,9 @@
      and the last price is still above it; "tested": traded above it but not held. pb[k] "held": traded at or under the
      entry and the last price is back above it. lost: the last price is under the lowest support. tgt[k]: high reached it.
      VWAP rule (o.vwapHold, on by default): a break only counts as "held" while the last price is also above the session
-     VWAP of these bars; above the level but under VWAP reads "above, under VWAP" (the move is fading). */
+     VWAP of these bars; above the level but under VWAP reads "above, under VWAP" (the move is fading).
+     o.minHoldT (ms, optional): a bar that starts before it cannot be the holding bar (the opening-range rule: no
+     breakout counts from the first 15 minutes, which are mostly overnight orders being filled). */
   function levelState(bars5, lv, o) {
     o = Object.assign({ volMult: 1.5, vwapHold: true }, o || {});
     const b = (bars5 || []).filter(x => x && isFinite(x.c)); if (!b.length) return { last: null, events: [] };
@@ -807,7 +809,7 @@
     if (lv.brk != null) {
       let held = null;
       for (let i = 0; i < b.length; i++) { const prev = b.slice(0, i), av = prev.length ? prev.reduce((s, x) => s + x.v, 0) / prev.length : null;
-        if (b[i].c > lv.brk && (av == null || b[i].v >= o.volMult * av)) { held = { t: b[i].t, vol: av ? b[i].v / av : null }; break; } }
+        if (b[i].c > lv.brk && (av == null || b[i].v >= o.volMult * av) && !(o.minHoldT != null && b[i].t < o.minHoldT)) { held = { t: b[i].t, vol: av ? b[i].v / av : null }; break; } }
       if (held && last > lv.brk && overVWAP) ev.push({ k: "brk", state: "held", level: lv.brk, t: held.t, vol: held.vol });
       else if (held && last > lv.brk) ev.push({ k: "brk", state: "above, under VWAP", level: lv.brk, vwap: +vwap.toFixed(4) });
       else if (hi > lv.brk) ev.push({ k: "brk", state: last > lv.brk ? "above, volume light" : "tested, failed", level: lv.brk });

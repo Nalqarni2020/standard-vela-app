@@ -5,7 +5,8 @@
    config: { today, watchlist: [symbols, ema21 rule], market: [symbols, any setup + grade A, $1 to $20], dailyFiles: [raw Robinhood day-bar files] | dailyParsed: "map.json", fiveFiles: [raw 5-minute files],
              vixHistFile, vixNow, stateFile, skip: [symbols to leave out], account, alertLog: optional JSON-lines file of new alerts,
              suggestText: optional desk-suggested levels (tools/suggest-levels.js),
-             floats: optional {SYM: {float, shares}} or a path to that JSON, for float turnover } */
+             floats: optional {SYM: {float, shares}} or a path to that JSON, for float turnover,
+             quotes: optional {SYM: {bid, ask}} or a path to that JSON, for the spread check } */
 const path = require('path'), fs = require('fs');
 globalThis.Engine = require(path.join(__dirname, '../web/engine.js'));
 const E = Engine, P = require(path.join(__dirname, '../web/apps/playbook-core.js'));
@@ -75,12 +76,18 @@ state.alerted.push(...fresh.map(r => r.sym));
 const nowMs = cfg.nowMs || Date.now(), alertable = e => (e.k === 'brk' && e.state === 'held') || (e.k.startsWith('pb') && e.state === 'held') || e.k === 'lost' || e.k.startsWith('tgt');
 /* cfg.suggestText (optional): the desk's suggested list (tools/suggest-levels.js), watched beside the user's own;
    a symbol on both uses the user's levels. Its rows and alerts carry suggested: true. */
+/* Opening range: the first 15 minutes (9:30 to 9:45 New York). No breakout counts from a bar inside it, and each
+   entry says whether the price also clears the 15-minute high (orh). */
+const orStart = (() => { const f = five.find(x => x.symbol === 'SPY'), b = f && f.bars.find(x => x.begins_at.slice(0, 10) === TODAY && !x.interpolated); return b ? Date.parse(b.begins_at) : null; })();
+const orEnd = orStart != null ? orStart + 15 * 60000 : null;
+const orHigh = sym => { const f = five.find(x => x.symbol === sym); if (!f || orEnd == null) return null;
+  const b = f.bars.filter(x => !x.interpolated && Date.parse(x.begins_at) >= orStart && Date.parse(x.begins_at) < orEnd); return b.length ? Math.max(...b.map(x => +x.high_price)) : null; };
 const mine = P.parseLevels(cfg.levelsText || ''), mineSyms = new Set(mine.map(l => l.sym));
 const sugg = P.parseLevels(cfg.suggestText || '').filter(l => !mineSyms.has(l.sym)).map(l => Object.assign(l, { suggested: true }));
 const levels = [...mine, ...sugg].map(lv => {
   const f = five.find(x => x.symbol === lv.sym);
   const b = f ? E.parseBars(f.bars.filter(x => !x.interpolated && x.begins_at.slice(0, 10) === TODAY)).filter(x => x.t + 300000 <= nowMs) : [];
-  const st = P.levelState(b, lv); return { sym: lv.sym, suggested: !!lv.suggested, brk: lv.brk, last: st.last, events: st.events, chase: chaseFor(lv.sym) };
+  const st = P.levelState(b, lv, { minHoldT: orEnd }); return { sym: lv.sym, suggested: !!lv.suggested, brk: lv.brk, last: st.last, events: st.events, chase: chaseFor(lv.sym) };
 });
 /* Swing setups (tradingview/swing-setups.pine): worked out on completed daily bars, so today's plan stays fixed,
    then read against the live price. sw2 "above": trading above the setup 2 trigger (the signal is a daily CLOSE
@@ -110,17 +117,30 @@ const volToday = sym => { const f = five.find(x => x.symbol === sym); return f ?
 const turnover = sym => { const fl = floats[sym] || {}, t = P.floatTurnover(volToday(sym), fl.float, fl.shares); return t && { x: +t.x.toFixed(2), flag: t.flag }; };
 const size = (px, stop) => { if (!(px > 0) || !(stop > 0) || stop >= px) return null; const pl = P.sizePlan({ account: cfg.account || 0, riskPct: 0.01, mult: g.sizeMult, entry: px, stop, capPct: 0.25 });
   return { shares: pl.shares, stop: +stop.toFixed(4), riskPerShare: +(px - stop).toFixed(4), riskDollars: +(pl.riskDollars || 0).toFixed(2), limitedBy: pl.limitedBy }; };
+/* Spread: (ask - bid) / midpoint from the latest quote; "wide" over 1% (a round trip costs the whole spread).
+   Exit plan for every entry: at target 1 sell half, then move the stop on the rest to the entry price. */
+const quotes = typeof cfg.quotes === 'string' ? JSON.parse(fs.readFileSync(cfg.quotes, 'utf8')) : (cfg.quotes || {});
+const spread = sym => { const q = quotes[sym] || {}, b = +q.bid, a = +q.ask; if (!(b > 0) || !(a >= b)) return null; const pct = (a - b) / ((a + b) / 2) * 100; return { pct: +pct.toFixed(2), wide: pct > 1 }; };
+const exitPlan = (px, sz, targets) => { const t1 = (targets || []).filter(v => v > px).sort((a, b) => a - b)[0]; if (!sz || !(sz.shares > 0) || t1 == null) return null;
+  return { t1, sellAtT1: Math.floor(sz.shares / 2), keep: sz.shares - Math.floor(sz.shares / 2), thenStop: +px.toFixed(4), rAtT1: +((t1 - px) / sz.riskPerShare).toFixed(2) }; };
+const entryExtras = (sym, px, e, targets) => { e.spread = spread(sym); const oh = orHigh(sym); e.orh = oh; e.aboveORH = oh != null && px != null ? px > oh : null;
+  if (e.size) e.exit = exitPlan(px, e.size, targets); };
 const planStop = (lv, px) => { const under = [...(lv.sup || []), ...(lv.pb || [])].filter(v => v < px).sort((a, b) => b - a); return under.length ? under[0] : null; };
 const plans = new Map([...mine, ...sugg].map(l => [l.sym, l]));
 for (const w of swing) {
   const d = (bars[w.sym] || []).filter(x => x.d < TODAY), ft = w.last != null ? P.followThrough(d, w.last) : null;
   w.turnover = turnover(w.sym); w.followThrough = ft;
   if (ft) w.events.push({ k: 'sw2ft', state: ft.state === 'holding' ? 'day 2 holding above the trigger (confirm at the close)' : 'day 2 failed: back under the trigger', level: ft.trigger, stop: ft.stop, ftState: ft.state });
-  for (const e of w.events) if (e.k !== 'swStop' && !(e.k === 'sw2ft' && e.ftState === 'failed')) e.size = size(w.last, e.stop);
+  for (const e of w.events) if (e.k !== 'swStop' && !(e.k === 'sw2ft' && e.ftState === 'failed')) {
+    e.size = size(w.last, e.stop);
+    const s = w.setups || {}, prev = e.k === 'sw2ft' ? P.swingSetups((bars[w.sym] || []).filter(x => x.d < TODAY).slice(0, -1)) : null;
+    const tg = e.k === 'sw1' ? (s.base || {}).targets : e.k === 'sw2ft' ? ((prev && prev.breakout) || {}).targets : (s.breakout || {}).targets;
+    entryExtras(w.sym, w.last, e, tg || []);
+  }
 }
 for (const e of newLevels) { const l = levels.find(x => x.sym === e.sym), lv = plans.get(e.sym), px = l && l.last;
-  e.turnover = turnover(e.sym); if ((e.k === 'brk' || e.k.startsWith('pb')) && lv && px != null) e.size = size(px, planStop(lv, px)); }
-for (const l of levels) l.turnover = turnover(l.sym);
+  e.turnover = turnover(e.sym); if ((e.k === 'brk' || e.k.startsWith('pb')) && lv && px != null) { e.size = size(px, planStop(lv, px)); entryExtras(e.sym, px, e, lv.tgt); } }
+for (const l of levels) { l.turnover = turnover(l.sym); l.spread = spread(l.sym); l.orh = orHigh(l.sym); }
 const newSwing = [];
 for (const w of swing) for (const e of w.events) { const key = w.sym + '|' + e.k + (e.ftState ? '|' + e.ftState : ''); if (!state.levels.includes(key)) { state.levels.push(key); newSwing.push(Object.assign({ sym: w.sym, suggested: w.suggested }, e)); } }
 if (cfg.stateFile) fs.writeFileSync(cfg.stateFile, JSON.stringify(state));
@@ -128,8 +148,8 @@ if (cfg.stateFile) fs.writeFileSync(cfg.stateFile, JSON.stringify(state));
 if (cfg.alertLog) {
   const lab = c => c ? { verdict: c.verdict, pass: c.pass, extATR: c.extATR, rsi: c.rsi, waitAt: c.waitAt } : null, at = new Date(nowMs0).toISOString();
   const lines = [...fresh.map(r => ({ at, date: TODAY, sym: r.sym, kind: 'ready', setups: r.setups, list: r.list, px: r.last, entry: r.entry, stop: r.stop, target: r.target, chase: lab(r.chase) })),
-    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase), turnover: e.turnover || null, shares: e.size ? e.size.shares : null }; }),
-    ...newSwing.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, source: 'swing', kind: e.k, state: e.state, level: e.level, stop: e.stop, px: l && l.last, chase: lab(l && l.chase), turnover: (swing.find(w => w.sym === e.sym) || {}).turnover || null, shares: e.size ? e.size.shares : null }; })];
+    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase), turnover: e.turnover || null, shares: e.size ? e.size.shares : null, spread: e.spread || null, aboveORH: e.aboveORH ?? null }; }),
+    ...newSwing.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, source: 'swing', kind: e.k, state: e.state, level: e.level, stop: e.stop, px: l && l.last, chase: lab(l && l.chase), turnover: (swing.find(w => w.sym === e.sym) || {}).turnover || null, shares: e.size ? e.size.shares : null, spread: e.spread || null, aboveORH: e.aboveORH ?? null }; })];
   if (lines.length) fs.appendFileSync(cfg.alertLog, lines.map(x => JSON.stringify(x)).join('\n') + '\n');
 }
 const sb = spy[spy.length - 1], sp = spy[spy.length - 2];

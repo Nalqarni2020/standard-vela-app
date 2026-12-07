@@ -632,4 +632,11 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   b[b.length - 1].c = trig - 0.1; assert.equal(P.followThrough(b, trig + 0.1), null, 'no signal yesterday');
   ok();
 }
+{ // opening-range rule: the holding bar cannot start before minHoldT
+  const lv = { sym: 'X', brk: 2, pb: [], sup: [1.5], res: [], tgt: [] }, bar = (t, o, h, l, c, v) => ({ t, o, h, l, c, v });
+  const b = [bar(1, 1.9, 2.1, 1.9, 2.05, 100), bar(2, 2.05, 2.1, 2.0, 2.08, 100)];
+  assert.equal(P.levelState(b, lv).events.find(e => e.k === 'brk').state, 'held');
+  assert.equal(P.levelState(b, lv, { minHoldT: 3 }).events.find(e => e.k === 'brk').state, 'above, volume light');
+  ok();
+}
 console.log('playbook tests passed:', n);
