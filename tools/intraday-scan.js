@@ -81,17 +81,35 @@ const levels = [...mine, ...sugg].map(lv => {
   const b = f ? E.parseBars(f.bars.filter(x => !x.interpolated && x.begins_at.slice(0, 10) === TODAY)).filter(x => x.t + 300000 <= nowMs) : [];
   const st = P.levelState(b, lv); return { sym: lv.sym, suggested: !!lv.suggested, brk: lv.brk, last: st.last, events: st.events, chase: chaseFor(lv.sym) };
 });
+/* Swing setups (tradingview/swing-setups.pine): worked out on completed daily bars, so today's plan stays fixed,
+   then read against the live price. sw2 "above": trading above the setup 2 trigger (the signal is a daily CLOSE
+   above it: confirm at the close); sw1 "in zone": back inside the setup 1 base zone; swStop "under": under the
+   setup 1 stop. Each fires once a day per symbol. */
+const swing = levels.map(l => {
+  const d = (bars[l.sym] || []).filter(x => x.d < TODAY), r = d.length > 20 ? P.swingSetups(d) : null, px = l.last;
+  if (!r || px == null) return { sym: l.sym, suggested: l.suggested, setups: r, last: px, events: [] };
+  const ev = [];
+  if (r.breakout && px > r.breakout.trigger) ev.push({ k: 'sw2', state: px > r.breakout.trigger + r.atr ? 'well above (over 1 ATR): chase risk' : 'above, confirm at the close', level: r.breakout.trigger, stop: r.breakout.stop });
+  if (px >= r.base.lo && px <= r.base.hi) ev.push({ k: 'sw1', state: 'in the base zone', level: r.base.hi, stop: r.base.stop });
+  if (px < r.base.stop) ev.push({ k: 'swStop', state: 'under the base stop', level: r.base.stop });
+  return { sym: l.sym, suggested: l.suggested, last: px, events: ev, setups: { atr: +r.atr.toFixed(4),
+    base: { lo: r.base.lo, hi: +r.base.hi.toFixed(4), stop: +r.base.stop.toFixed(4), targets: r.base.targets, extPct: +r.base.extPct.toFixed(1), extended: r.base.extended },
+    breakout: r.breakout && { trigger: r.breakout.trigger, stop: +r.breakout.stop.toFixed(4), targets: r.breakout.targets } } };
+});
 state.levels = state.levels || [];
 const newLevels = [];
 for (const l of levels) for (const e of l.events.filter(alertable)) { const key = l.sym + '|' + e.k + '|' + e.state; if (!state.levels.includes(key)) { state.levels.push(key); newLevels.push(Object.assign({ sym: l.sym, suggested: l.suggested }, e)); } }
+const newSwing = [];
+for (const w of swing) for (const e of w.events) { const key = w.sym + '|' + e.k; if (!state.levels.includes(key)) { state.levels.push(key); newSwing.push(Object.assign({ sym: w.sym, suggested: w.suggested }, e)); } }
 if (cfg.stateFile) fs.writeFileSync(cfg.stateFile, JSON.stringify(state));
 /* cfg.alertLog (optional): one JSON line per new alert with its chase label, to compare "ok" with "extended" later. */
 if (cfg.alertLog) {
   const lab = c => c ? { verdict: c.verdict, pass: c.pass, extATR: c.extATR, rsi: c.rsi, waitAt: c.waitAt } : null, at = new Date(nowMs0).toISOString();
   const lines = [...fresh.map(r => ({ at, date: TODAY, sym: r.sym, kind: 'ready', setups: r.setups, list: r.list, px: r.last, entry: r.entry, stop: r.stop, target: r.target, chase: lab(r.chase) })),
-    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase) }; })];
+    ...newLevels.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, kind: e.k, state: e.state, level: e.level, px: l && l.last, chase: lab(l && l.chase) }; }),
+    ...newSwing.map(e => { const l = levels.find(x => x.sym === e.sym); return { at, date: TODAY, sym: e.sym, suggested: !!e.suggested, source: 'swing', kind: e.k, state: e.state, level: e.level, stop: e.stop, px: l && l.last, chase: lab(l && l.chase) }; })];
   if (lines.length) fs.appendFileSync(cfg.alertLog, lines.map(x => JSON.stringify(x)).join('\n') + '\n');
 }
 const sb = spy[spy.length - 1], sp = spy[spy.length - 2];
 console.log(JSON.stringify({ today: TODAY, asOf: live.SPY && live.SPY.at, gate: { verdict: g.verdict, score: g.score, sizeMult: +g.sizeMult.toFixed(2) }, vix: cfg.vixNow,
-  spy: { last: sb.c, chg: +((sb.c / sp.c - 1) * 100).toFixed(2) }, ready, newReady: fresh.map(r => r.sym), watch, levels, newLevels, scanned: sets.length, thin: thin.length }, null, 1));
+  spy: { last: sb.c, chg: +((sb.c / sp.c - 1) * 100).toFixed(2) }, ready, newReady: fresh.map(r => r.sym), watch, levels, newLevels, swing, newSwing, scanned: sets.length, thin: thin.length }, null, 1));
