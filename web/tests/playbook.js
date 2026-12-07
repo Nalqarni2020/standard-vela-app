@@ -603,4 +603,19 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.equal(P.dilutionFlags([{ form_type: '8-K', date_filed: '2026-11-01' }], {}, '2026-12-07').level, 'none', 'old 8-K is not news');
   ok();
 }
+{ // swing setups: base zone from the latest swing low, targets from swing levels, breakout trigger above the close
+  const b = []; const add = (h, l, c, o) => b.push({ t: b.length * 864e5, d: 'd' + String(b.length).padStart(3, '0'), o: o ?? c, h, l, c, v: 1e6 });
+  for (let k = 0; k < 20; k++) add(5.2, 4.8, 5);            // flat at 5 (ATR 0.4 after warm-up)
+  add(6.0, 5.6, 5.8); add(5.6, 5.2, 5.4); add(5.4, 5.0, 5.2); add(5.2, 4.8, 5); // a swing high at 6.0
+  add(4.6, 4.2, 4.4); add(4.2, 3.8, 4.0); add(3.8, 3.0, 3.6, 3.4); add(3.9, 3.5, 3.7); add(4.0, 3.6, 3.8); add(4.1, 3.7, 3.9); // swing low 3.0
+  add(4.4, 4.0, 4.2); add(4.4, 4.0, 4.2);
+  const r = P.swingSetups(b);
+  near(r.base.lo, 3.0, 1e-9); assert(r.base.hi > 3.0 && r.base.hi <= 3.0 + 0.5 * r.atr + 1e-9, 'zone up to half an ATR');
+  near(r.base.stop, 3.0 - 0.25 * r.atr, 1e-9);
+  assert(r.base.targets.includes(6), 'the swing high is a target'); assert(r.base.targets.every((v, k, a) => k === 0 || v - a[k - 1] > r.atr), 'targets spaced by an ATR');
+  assert(r.base.extended, '4.2 is well over 25% above the zone');
+  assert(r.breakout && r.breakout.trigger > r.close + 0.25 * r.atr, 'trigger sits above the close'); near(r.breakout.stop, r.breakout.trigger - 0.25 * r.atr, 1e-9);
+  assert.equal(P.swingSetups(b.slice(0, 10)), null);
+  ok();
+}
 console.log('playbook tests passed:', n);

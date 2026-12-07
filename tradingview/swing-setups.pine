@@ -1,0 +1,180 @@
+// Swing Setups (Vela). Two daily swing setups drawn from a stock's own price levels.
+// Same rules as swingSetups() in web/apps/playbook-core.js, so the chart and the scan agree.
+//
+// Levels: swing highs and swing lows (Swing strength bars on each side) in the last Look back bars,
+//         plus the latest high that is not yet confirmed as a swing. ATR = simple average of the true range.
+// Setup 1, base bounce: zone = the latest swing low under the close, up to its candle body (0.1 to 0.5 ATR tall).
+//         Stop = zone low - Stop buffer x ATR. Targets = levels above the zone, each at least Target gap x ATR
+//         above the one before and at most Max target distance x ATR above the zone.
+//         "Extended" when the close is more than Extended % above the zone top: wait for a pullback.
+// Setup 2, breakout close: trigger = the nearest level more than 0.25 ATR above the close. The signal is a daily
+//         CLOSE above it, not a wick. Stop = trigger - Stop buffer x ATR. Targets as above, from the trigger.
+// Built for the daily chart. Levels are a plan, not a prediction.
+
+//@version=5
+indicator("Swing Setups (Vela)", shorttitle = "Swing Setups", overlay = true, max_lines_count = 60, max_labels_count = 60, max_boxes_count = 4, max_bars_back = 1000)
+
+// ---------- inputs
+lang     = input.string("العربية", "Language / اللغة", options = ["العربية", "English"])
+pivLen   = input.int(3, "Swing strength (bars on each side)", minval = 2, maxval = 20)
+lookback = input.int(120, "Look back (bars)", minval = 30, maxval = 900)
+atrLen   = input.int(14, "ATR length", minval = 2)
+gapATR   = input.float(1.0, "Target gap (x ATR)", minval = 0.1, step = 0.1)
+capATR   = input.float(6.0, "Max target distance (x ATR)", minval = 1.0, step = 0.5)
+stopATR  = input.float(0.25, "Stop buffer (x ATR)", minval = 0.0, step = 0.05)
+extPct   = input.float(25.0, "Extended above the base (%)", minval = 1.0)
+maxT     = input.int(4, "Targets per setup", minval = 1, maxval = 6)
+showS1   = input.bool(true, "Show setup 1 (base bounce)")
+showS2   = input.bool(true, "Show setup 2 (breakout close)")
+showTbl  = input.bool(true, "Show summary table")
+extBars  = input.int(12, "Lines extend right (bars)", minval = 1, maxval = 100)
+
+AR = lang == "العربية"
+say(string a, string e) => AR ? a : e
+px(float v) => str.tostring(v, format.mintick)
+
+// ---------- swing levels, collected bar by bar
+atr = ta.sma(ta.tr(true), atrLen)
+ph  = ta.pivothigh(high, pivLen, pivLen)
+pl  = ta.pivotlow(low, pivLen, pivLen)
+
+var float[] lvP = array.new_float()   // level prices
+var int[]   lvB = array.new_int()     // bar of each level
+var int[]   lvK = array.new_int()     // 1 = swing high, -1 = swing low
+if not na(ph)
+    array.push(lvP, ph)
+    array.push(lvB, bar_index - pivLen)
+    array.push(lvK, 1)
+if not na(pl)
+    array.push(lvP, pl)
+    array.push(lvB, bar_index - pivLen)
+    array.push(lvK, -1)
+while array.size(lvP) > 400
+    array.shift(lvP)
+    array.shift(lvB)
+    array.shift(lvK)
+recentHi = ta.highest(high, pivLen)
+
+// ---------- drawing helpers
+var line[]  LN = array.new_line()
+var label[] LB = array.new_label()
+var box     ZB = na
+var table   TB = table.new(position.top_right, 2, 6, bgcolor = color.new(color.black, 20), border_width = 1)
+
+clearAll() =>
+    for ln in LN
+        line.delete(ln)
+    array.clear(LN)
+    for lb in LB
+        label.delete(lb)
+    array.clear(LB)
+
+level(float y, int x0, string txt, color col, string sty) =>
+    array.push(LN, line.new(x0, y, bar_index + extBars, y, color = col, style = sty, width = 1))
+    array.push(LB, label.new(bar_index + extBars, y, txt + "  " + px(y), color = col, textcolor = color.white, style = label.style_label_left, size = size.small))
+
+targetsFrom(float[] sorted, float start, float gap, float cap, int n) =>
+    float[] out = array.new_float()
+    float last = start
+    for v in sorted
+        if v > last + gap and v <= start + cap and array.size(out) < n
+            array.push(out, v)
+            last := v
+    out
+
+// ---------- the setups, worked out on the last bar
+var float trig = na
+var float stop1 = na
+var float stop2 = na
+
+if barstate.islast
+    clearAll()
+    box.delete(ZB)
+    int fromBar = bar_index - lookback + 1
+    float c = close
+
+    // levels inside the look-back window, and the latest swing low under the close
+    float[] lv = array.new_float()
+    float lo = na
+    int   lj = na
+    int n = array.size(lvP)
+    if n > 0
+        for k = 0 to n - 1
+            int bb = array.get(lvB, k)
+            if bb >= fromBar
+                float v = array.get(lvP, k)
+                array.push(lv, v)
+                if array.get(lvK, k) == -1 and v < c
+                    if na(lj) or bb > lj
+                        lo := v
+                        lj := bb
+    array.push(lv, recentHi)   // the latest high, not yet a confirmed swing
+    if na(lj)                                     // no swing low yet: use the lowest low of the window
+        int span = math.min(lookback, bar_index + 1)
+        lo := low
+        lj := bar_index
+        for k = 0 to span - 1
+            if low[k] < lo
+                lo := low[k]
+                lj := bar_index - k
+    array.sort(lv, order.ascending)
+
+    int off = bar_index - lj
+    float body = math.min(open[off], close[off])
+    float zHi = math.min(math.max(body, lo + 0.1 * atr), lo + 0.5 * atr)
+    stop1 := lo - stopATR * atr
+    float[] t1 = targetsFrom(lv, zHi, gapATR * atr, capATR * atr, maxT)
+    float ext = (c / zHi - 1) * 100
+
+    trig := na
+    for v in lv
+        if na(trig) and v > c + 0.25 * atr and v <= c + capATR * atr
+            trig := v
+    stop2 := na(trig) ? na : trig - stopATR * atr
+    float[] t2 = na(trig) ? array.new_float() : targetsFrom(lv, trig, gapATR * atr, capATR * atr, maxT)
+
+    // setup 1: zone box, stop, targets, extended tag
+    if showS1
+        ZB := box.new(lj, zHi, bar_index + extBars, lo, border_color = color.new(color.blue, 0), border_style = line.style_dashed, bgcolor = color.new(color.blue, 80))
+        level(stop1, lj, say("وقف ①", "Stop ①"), color.new(color.red, 0), line.style_solid)
+        int k1 = 0
+        for v in t1
+            k1 += 1
+            level(v, lj, say("هدف " + str.tostring(k1) + " ①", "Target " + str.tostring(k1) + " ①"), color.new(color.teal, 0), line.style_dashed)
+        if ext > extPct
+            array.push(LB, label.new(bar_index + extBars, c, say("ممتد +" + str.tostring(ext, "#") + "% — انتظر ارتداداً", "Extended +" + str.tostring(ext, "#") + "% — wait for a pullback"), color = color.new(color.orange, 0), textcolor = color.black, style = label.style_label_left, size = size.small))
+
+    // setup 2: close-above trigger, stop, targets
+    if showS2 and not na(trig)
+        level(trig, bar_index - 20, say("إغلاق فوق ②", "Close above ②"), color.new(color.green, 0), line.style_solid)
+        level(stop2, bar_index - 20, say("وقف ≈ ②", "Stop ≈ ②"), color.new(color.red, 30), line.style_dotted)
+        int k2 = 0
+        for v in t2
+            k2 += 1
+            level(v, bar_index - 20, say("هدف " + str.tostring(k2) + " ②", "Target " + str.tostring(k2) + " ②"), color.new(color.green, 40), line.style_dashed)
+
+    // summary: risk per share as % of the entry
+    if showTbl
+        table.clear(TB, 0, 0, 1, 5)
+        float r1 = (zHi - stop1) / zHi * 100
+        table.cell(TB, 0, 0, say("① ارتداد من القاعدة", "① Base bounce"), text_color = color.white, text_size = size.small)
+        table.cell(TB, 1, 0, px(lo) + " – " + px(zHi), text_color = color.white, text_size = size.small)
+        table.cell(TB, 0, 1, say("الوقف / المخاطرة", "Stop / risk"), text_color = color.white, text_size = size.small)
+        table.cell(TB, 1, 1, px(stop1) + "  (" + str.tostring(r1, "#.#") + "%)", text_color = color.white, text_size = size.small)
+        table.cell(TB, 0, 2, say("البُعد عن القاعدة", "Above the base"), text_color = color.white, text_size = size.small)
+        table.cell(TB, 1, 2, "+" + str.tostring(ext, "#") + "%" + (ext > extPct ? say("  ممتد", "  extended") : ""), text_color = ext > extPct ? color.orange : color.white, text_size = size.small)
+        if not na(trig)
+            float r2 = (trig - stop2) / trig * 100
+            table.cell(TB, 0, 3, say("② إغلاق فوق", "② Close above"), text_color = color.white, text_size = size.small)
+            table.cell(TB, 1, 3, px(trig), text_color = color.white, text_size = size.small)
+            table.cell(TB, 0, 4, say("الوقف / المخاطرة", "Stop / risk"), text_color = color.white, text_size = size.small)
+            table.cell(TB, 1, 4, px(stop2) + "  (" + str.tostring(r2, "#.#") + "%)", text_color = color.white, text_size = size.small)
+        table.cell(TB, 0, 5, say("خطة وليست توقعاً", "A plan, not a prediction"), text_color = color.gray, text_size = size.tiny)
+
+// ---------- alerts (set them on the daily chart, "Once per bar close")
+crossUp   = ta.crossover(close, trig)
+lostBase  = ta.crossunder(close, stop1)
+lostBreak = ta.crossunder(close, stop2)
+alertcondition(crossUp, "② Close above the trigger", "{{ticker}}: daily close above the setup 2 trigger ({{close}})")
+alertcondition(lostBase, "① Closed under the base stop", "{{ticker}}: closed under the setup 1 stop ({{close}})")
+alertcondition(lostBreak, "② Closed under the breakout stop", "{{ticker}}: closed under the setup 2 stop ({{close}})")

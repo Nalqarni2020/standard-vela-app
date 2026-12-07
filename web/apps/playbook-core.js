@@ -858,6 +858,38 @@
     const rank = { high: 3, watch: 2, news: 1, none: 0 }, top = flags.reduce((m, f) => (rank[f.level] > rank[m] ? f.level : m), "none");
     return { level: flags.length ? top : "none", flags };
   }
+  /* swingSetups: two daily swing setups from a stock's own price levels (the logic of tradingview/swing-setups.pine).
+     Levels = swing highs and swing lows (piv bars each side) in the last `look` bars, plus the latest high not yet
+     confirmed as a swing. ATR = simple average of the true range (atr bars).
+     Setup 1, base bounce: zone = the latest swing low under the close, up to its candle body (0.1 to 0.5 ATR tall);
+       stop = zone low - stop x ATR; targets = levels above the zone, each at least gap x ATR above the one before, at
+       most capATR x ATR above the zone, up to maxT; extended = the close is more than ext % above the zone top.
+     Setup 2, breakout close: trigger = the nearest level more than 0.25 ATR above the close (and within capATR);
+       a daily close above it is the signal; stop = trigger - stop x ATR; targets as above, from the trigger.
+     Returns null with under atr + 2 bars. */
+  function swingSetups(bars, o) {
+    o = Object.assign({ piv: 3, look: 120, atr: 14, gap: 1, stop: 0.25, maxT: 4, capATR: 6, ext: 25 }, o || {});
+    const b = (bars || []).filter(x => x && isFinite(x.c)), i = b.length - 1;
+    if (b.length < o.atr + 2) return null;
+    let s = 0; for (let j = i - o.atr + 1; j <= i; j++) s += Math.max(b[j].h - b[j].l, Math.abs(b[j].h - b[j - 1].c), Math.abs(b[j].l - b[j - 1].c));
+    const a = s / o.atr, from = Math.max(0, i - o.look + 1), c = b[i].c;
+    const isPH = j => { for (let k = 1; k <= o.piv; k++) if (b[j - k].h >= b[j].h || b[j + k].h > b[j].h) return false; return true; };
+    const isPL = j => { for (let k = 1; k <= o.piv; k++) if (b[j - k].l <= b[j].l || b[j + k].l < b[j].l) return false; return true; };
+    const lv = []; let lo = null, lj = null;
+    for (let j = Math.max(from, o.piv); j <= i - o.piv; j++) {
+      if (isPH(j)) lv.push(b[j].h);
+      if (isPL(j)) { lv.push(b[j].l); if (b[j].l < c) { lo = b[j].l; lj = j; } }
+    }
+    let rh = -Infinity; for (let j = Math.max(0, i - o.piv + 1); j <= i; j++) rh = Math.max(rh, b[j].h); lv.push(rh);
+    if (lo == null) { lo = Infinity; for (let j = from; j <= i; j++) if (b[j].l < lo) { lo = b[j].l; lj = j; } }
+    lv.sort((x, y) => x - y);
+    const zHi = Math.min(Math.max(Math.min(b[lj].o, b[lj].c), lo + 0.1 * a), lo + 0.5 * a);
+    const tg = f => { const out = []; let last = f; for (const v of lv) if (v > last + o.gap * a && v <= f + o.capATR * a && out.length < o.maxT) { out.push(v); last = v; } return out; };
+    const trig = lv.find(v => v > c + 0.25 * a && v <= c + o.capATR * a), ext = (c / zHi - 1) * 100;
+    return { atr: a, close: c,
+      base: { lo, hi: zHi, date: b[lj].d, stop: lo - o.stop * a, targets: tg(zHi), extPct: ext, extended: ext > o.ext },
+      breakout: trig == null ? null : { trigger: trig, stop: trig - o.stop * a, targets: tg(trig), closedAbove: c > trig } };
+  }
   /* chaseCheck: is the price stretched too far to buy now? A label only, never a rule (untested; see the alert log).
      bars5: 5-minute bars, oldest first, the earlier session included so the 9-EMA and RSI(14) have a warm-up;
      today = the session date (YYYY-MM-DD, New York); atrD = the stock's daily ATR(14) on yesterday's bar.
@@ -1030,6 +1062,6 @@
     return { n: t.length, wins: w.length, losses: l.length, winMae, winMaeATR, lossMaeMedian: q(l.map(z => z.ex.mae), 0.5),
       upFirst: upFirst.length, keptMedian: q(kept, 0.5), gaveBackMedian: q(w.map(z => z.ex.gaveBack), 0.5) };
   }
-  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, dilutionFlags, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
+  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, dilutionFlags, swingSetups, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
   if (typeof module !== "undefined" && module.exports) module.exports = PB; else root.Playbook = PB;
 })(typeof self !== "undefined" ? self : globalThis);
