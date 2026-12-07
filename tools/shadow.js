@@ -14,7 +14,11 @@
 //  - R = (exit - fill) / (fill - stop), using net prices and the original stop.
 // Closed trades are written once to the DB ("shadow" collection) and never changed; open, pending, missed and dup stay local.
 const fs = require("fs"), path = require("path");
-const cfg = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const cfgPath = path.resolve(process.argv[2]), cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+// relative paths in the config are read from the config file's own folder
+const rel = p => (p == null ? p : path.resolve(path.dirname(cfgPath), p));
+for (const k of ["signalsDir", "doneDir", "outWrites", "outState"]) cfg[k] = rel(cfg[k]);
+for (const k of ["barsMaps", "histFiles"]) cfg[k] = (cfg[k] || []).map(rel);
 const slip = cfg.slip == null ? 0.001 : cfg.slip, TODAY = cfg.today;
 const r2 = x => (x == null || !isFinite(x) ? null : +x.toFixed(4));
 
