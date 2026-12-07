@@ -591,7 +591,7 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.equal(P.premarketCheck(lv, { last: 4.2 }, 1.7).status, 'extended');
   const a = P.premarketCheck(lv, { last: 3.14 }, 1.7); assert.equal(a.status, 'at entry'); assert.equal(a.near, 3.1);
   assert.equal(P.premarketCheck(lv, { last: 3.7 }, 1.7).status, 'in range');
-  assert.equal(P.premarketCheck(lv, null, 1.7).status, 'no pre-market trades');
+  assert.equal(P.premarketCheck(lv, null, 1.7).status, 'no extended-hours trades');
   ok();
 }
 { // dilution flags: offering forms, proxy votes, fresh 6-K, split-scarred price, float above shares

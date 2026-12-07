@@ -824,7 +824,7 @@
      breakout happened before the open, so waiting for a pullback is the plan), "at entry" (within 2% of a pullback
      entry), or "in range". gap: % from the previous close; refGap: % from the plan's own reference price. */
   function premarketCheck(lv, pre, prevClose) {
-    if (!lv || !pre || !(pre.last > 0)) return { sym: lv && lv.sym, status: "no pre-market trades", last: null };
+    if (!lv || !pre || !(pre.last > 0)) return { sym: lv && lv.sym, status: "no extended-hours trades", last: null };
     const last = pre.last, floor = (lv.sup || []).length ? Math.min(...lv.sup) : (lv.pb || []).length ? Math.min(...lv.pb) : null;
     const pct = (a, b) => (b > 0 ? +((a / b - 1) * 100).toFixed(1) : null);
     let status = "in range", near = null;
