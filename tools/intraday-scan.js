@@ -120,9 +120,8 @@ const size = (px, stop) => { if (!(px > 0) || !(stop > 0) || stop >= px) return 
 /* Spread: (ask - bid) / midpoint from the latest quote; "wide" over 1% (a round trip costs the whole spread).
    Exit plan for every entry: at target 1 sell half, then move the stop on the rest to the entry price. */
 const quotes = typeof cfg.quotes === 'string' ? JSON.parse(fs.readFileSync(cfg.quotes, 'utf8')) : (cfg.quotes || {});
-const spread = sym => { const q = quotes[sym] || {}, b = +q.bid, a = +q.ask; if (!(b > 0) || !(a >= b)) return null; const pct = (a - b) / ((a + b) / 2) * 100; return { pct: +pct.toFixed(2), wide: pct > 1 }; };
-const exitPlan = (px, sz, targets) => { const t1 = (targets || []).filter(v => v > px).sort((a, b) => a - b)[0]; if (!sz || !(sz.shares > 0) || t1 == null) return null;
-  return { t1, sellAtT1: Math.floor(sz.shares / 2), keep: sz.shares - Math.floor(sz.shares / 2), thenStop: +px.toFixed(4), rAtT1: +((t1 - px) / sz.riskPerShare).toFixed(2) }; };
+const spread = sym => P.spreadCheck(quotes[sym]);
+const exitPlan = (px, sz, targets) => sz ? P.exitPlan(px, sz.shares, sz.riskPerShare, targets) : null;
 const entryExtras = (sym, px, e, targets) => { e.spread = spread(sym); const oh = orHigh(sym); e.orh = oh; e.aboveORH = oh != null && px != null ? px > oh : null;
   if (e.size) e.exit = exitPlan(px, e.size, targets); };
 const planStop = (lv, px) => { const under = [...(lv.sup || []), ...(lv.pb || [])].filter(v => v < px).sort((a, b) => b - a); return under.length ? under[0] : null; };

@@ -836,6 +836,45 @@
     return { sym: lv.sym, status, last, hi: pre.hi, lo: pre.lo, vol: pre.vol, gap: pct(last, prevClose), refGap: pct(last, lv.ref),
       floor, brk: lv.brk, near, overBrk: lv.brk != null ? pct(last, lv.brk) : null };
   }
+  /* spreadCheck: q = {bid, ask}. pct = (ask - bid) / midpoint x 100; "wide" over 1%, because buying and selling at
+     once costs the whole spread before the stock moves. null without a two-sided quote. */
+  function spreadCheck(q) {
+    const b = +(q || {}).bid, a = +(q || {}).ask;
+    if (!(b > 0) || !(a >= b)) return null;
+    const pct = (a - b) / ((a + b) / 2) * 100;
+    return { pct: +pct.toFixed(2), wide: pct > 1 };
+  }
+  /* exitPlan: at target 1 sell half, then move the stop on the rest to the entry price.
+     targets: the plan's targets (the first one above the entry is used); shares, riskPerShare from the size. */
+  function exitPlan(entry, shares, riskPerShare, targets) {
+    const t1 = (targets || []).filter(v => v > entry).sort((a, b) => a - b)[0];
+    if (!(shares > 0) || t1 == null || !(riskPerShare > 0)) return null;
+    const half = shares === 1 ? 1 : Math.floor(shares / 2);   // one share cannot be split: sell it at target 1
+    return Object.assign({ t1, sellAtT1: half, keep: shares - half, thenStop: +entry.toFixed(4), rAtT1: +((t1 - entry) / riskPerShare).toFixed(2) },
+      shares === 1 ? { note: "1 share: too few to split, sell it at target 1" } : {});
+  }
+  /* entryPlans: every entry the plan names (the break level and each pullback entry), each with its stop (the
+     nearest support or pullback level under it), shares for o.riskPct (default 1%) of o.account at o.mult
+     (default 1, capped at o.capPct of the account, default 25%) and the exit plan. status (from premarketCheck)
+     drops entries that no longer apply: none when "void"; no break entry when "extended" (it already broke). */
+  function entryPlans(lv, o, status) {
+    o = Object.assign({ riskPct: 0.01, mult: 1, capPct: 0.25, account: 0 }, o);
+    if (!lv || status === "void") return [];
+    const under = px => [...(lv.sup || []), ...(lv.pb || [])].filter(v => v < px).sort((a, b) => b - a)[0];
+    const list = [];
+    if (lv.brk != null && status !== "extended") list.push({ k: "brk", entry: lv.brk });
+    (lv.pb || []).forEach((p, i) => list.push({ k: "pb" + (i + 1), entry: p }));
+    return list.map(e => {
+      const stop = under(e.entry);
+      if (stop == null) return Object.assign(e, { stop: null, shares: null, exit: null, why: "no support under it for a stop" });
+      const sz = sizePlan({ account: o.account, riskPct: o.riskPct, mult: o.mult, entry: e.entry, stop, capPct: o.capPct });
+      const rps = e.entry - stop;
+      const t1 = (lv.tgt || []).filter(v => v > e.entry).sort((a, b) => a - b)[0];
+      return Object.assign(e, { stop, riskPct: +(rps / e.entry * 100).toFixed(1), t1: t1 == null ? null : t1,
+        rAtT1: t1 == null ? null : +((t1 - e.entry) / rps).toFixed(2), shares: sz.shares, limitedBy: sz.limitedBy,
+        exit: exitPlan(e.entry, sz.shares, rps, lv.tgt) });
+    });
+  }
   /* dilutionFlags: warning signs that a small company may sell new shares (which tends to sink the price).
      filings: [{form_type, date_filed}] from the SEC index; fund: {high52, low52, shares, float}; today: YYYY-MM-DD.
      high: an offering or shelf form (S-1, S-3, F-1, F-3, 424B*) in the last 30 days, or a price down 99%+ from its
@@ -1085,6 +1124,6 @@
     return { n: t.length, wins: w.length, losses: l.length, winMae, winMaeATR, lossMaeMedian: q(l.map(z => z.ex.mae), 0.5),
       upFirst: upFirst.length, keptMedian: q(kept, 0.5), gaveBackMedian: q(w.map(z => z.ex.gaveBack), 0.5) };
   }
-  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, dilutionFlags, swingSetups, floatTurnover, followThrough, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
+  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, spreadCheck, exitPlan, entryPlans, dilutionFlags, swingSetups, floatTurnover, followThrough, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
   if (typeof module !== "undefined" && module.exports) module.exports = PB; else root.Playbook = PB;
 })(typeof self !== "undefined" ? self : globalThis);

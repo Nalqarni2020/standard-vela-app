@@ -639,4 +639,19 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.equal(P.levelState(b, lv, { minHoldT: 3 }).events.find(e => e.k === 'brk').state, 'above, volume light');
   ok();
 }
+{ // spread, exit plan and planned entries
+  assert.deepEqual(P.spreadCheck({ bid: 1.00, ask: 1.02 }), { pct: 1.98, wide: true });
+  assert.equal(P.spreadCheck({ bid: 10, ask: 10.05 }).wide, false);
+  assert.equal(P.spreadCheck({ bid: 0, ask: 1 }), null);
+  assert.deepEqual(P.exitPlan(1.17, 7, 0.12, [1.05, 1.24, 1.5]), { t1: 1.24, sellAtT1: 3, keep: 4, thenStop: 1.17, rAtT1: 0.58 });
+  assert.equal(P.exitPlan(1.17, 0, 0.12, [1.24]), null);
+  assert.equal(P.exitPlan(1.17, 1, 0.12, [1.24]).sellAtT1, 1);
+  const lv = { sym: 'X', brk: 4.06, pb: [3.35, 3.10], sup: [3.35, 3.10, 2.85], res: [], tgt: [4.40, 4.65] };
+  const e = P.entryPlans(lv, { account: 1000 }, 'in range');
+  assert.deepEqual(e.map(x => [x.k, x.stop, x.shares]), [['brk', 3.35, 14], ['pb1', 3.10, 40], ['pb2', 2.85, 40]]);
+  assert.deepEqual(e[1].exit, { t1: 4.40, sellAtT1: 20, keep: 20, thenStop: 3.35, rAtT1: 4.2 });
+  assert.deepEqual(P.entryPlans(lv, { account: 1000 }, 'extended').map(x => x.k), ['pb1', 'pb2']);
+  assert.equal(P.entryPlans(lv, { account: 1000 }, 'void').length, 0);
+  ok();
+}
 console.log('playbook tests passed:', n);
