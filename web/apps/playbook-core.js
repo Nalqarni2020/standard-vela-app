@@ -782,10 +782,11 @@
       const head = line.match(/^\$([A-Z][A-Z0-9.]{0,9})\b\s*(.*)$/);
       if (head) { cur = { sym: head[1], ref: nums(head[2])[0] ?? null, brk: null, pb: [], sup: [], res: [], tgt: [] }; out.push(cur); continue; }
       if (!cur) continue;
-      const m = line.match(/^([A-Za-z &]+?)\s*\d*\s*:\s*(.*)$/); if (!m) continue;
+      // "PULLBACK ENTRY 1: $1.43" (one value per line) or, without a colon, "PULLBACK ENTRY 3.35 / 3.10" (several)
+      const m = line.match(/^([A-Za-z &]+?)\s*\d*\s*:\s*(.*)$/) || line.match(/^([A-Za-z &]+?)\s+(\$?\d[\d.]*(?:\s*\/\s*\$?\d[\d.]*)*\+?)\s*$/); if (!m) continue;
       const key = m[1].toUpperCase(), v = nums(m[2]); if (!v.length) continue;
       if (/BREAK/.test(key)) cur.brk = v[0];
-      else if (/PULLBACK/.test(key)) cur.pb.push(v[0]);
+      else if (/PULLBACK/.test(key)) cur.pb.push(...(line.includes(":") ? [v[0]] : v));
       else if (/SUPPORT/.test(key)) cur.sup.push(...v);
       else if (/RESIST/.test(key)) cur.res.push(...v);
       else if (/TARGET/.test(key)) cur.tgt.push(v[0]);
@@ -795,23 +796,67 @@
   /* levelState: where today's 5-minute bars stand against one stock's levels. Only completed bars count.
      brk "held": a bar closed above the break level on at least volMult x the average volume of today's earlier bars,
      and the last price is still above it; "tested": traded above it but not held. pb[k] "held": traded at or under the
-     entry and the last price is back above it. lost: the last price is under the lowest support. tgt[k]: high reached it. */
+     entry and the last price is back above it. lost: the last price is under the lowest support. tgt[k]: high reached it.
+     VWAP rule (o.vwapHold, on by default): a break only counts as "held" while the last price is also above the session
+     VWAP of these bars; above the level but under VWAP reads "above, under VWAP" (the move is fading). */
   function levelState(bars5, lv, o) {
-    o = Object.assign({ volMult: 1.5 }, o || {});
+    o = Object.assign({ volMult: 1.5, vwapHold: true }, o || {});
     const b = (bars5 || []).filter(x => x && isFinite(x.c)); if (!b.length) return { last: null, events: [] };
     const last = b[b.length - 1].c, hi = Math.max(...b.map(x => x.h)), lo = Math.min(...b.map(x => x.l)), ev = [];
+    const vwap = b.some(x => x.v > 0) ? En().sessionVWAP(b).pop() : null, overVWAP = !o.vwapHold || vwap == null || last > vwap;
     if (lv.brk != null) {
       let held = null;
       for (let i = 0; i < b.length; i++) { const prev = b.slice(0, i), av = prev.length ? prev.reduce((s, x) => s + x.v, 0) / prev.length : null;
         if (b[i].c > lv.brk && (av == null || b[i].v >= o.volMult * av)) { held = { t: b[i].t, vol: av ? b[i].v / av : null }; break; } }
-      if (held && last > lv.brk) ev.push({ k: "brk", state: "held", level: lv.brk, t: held.t, vol: held.vol });
+      if (held && last > lv.brk && overVWAP) ev.push({ k: "brk", state: "held", level: lv.brk, t: held.t, vol: held.vol });
+      else if (held && last > lv.brk) ev.push({ k: "brk", state: "above, under VWAP", level: lv.brk, vwap: +vwap.toFixed(4) });
       else if (hi > lv.brk) ev.push({ k: "brk", state: last > lv.brk ? "above, volume light" : "tested, failed", level: lv.brk });
     }
     (lv.pb || []).forEach((p, k) => { if (lo <= p) ev.push({ k: "pb" + (k + 1), state: last > p ? "held" : "under", level: p }); });
     const floor = (lv.sup || []).length ? Math.min(...lv.sup) : (lv.pb || []).length ? Math.min(...lv.pb) : null;
     if (floor != null && last < floor) ev.push({ k: "lost", state: "under the last support", level: floor });
     (lv.tgt || []).forEach((t, k) => { if (hi >= t) ev.push({ k: "tgt" + (k + 1), state: "reached", level: t }); });
-    return { last, hi, lo, events: ev };
+    return { last, hi, lo, vwap: vwap == null ? null : +vwap.toFixed(4), events: ev };
+  }
+  /* premarketCheck: before the open, grade one stock's plan against its pre-market trading.
+     pre = { last, hi, lo, vol } from today's pre-market 5-minute bars; prevClose = the last regular-session close.
+     status: "void" (under the last support: the plan's floor is gone), "extended" (already above the break: the
+     breakout happened before the open, so waiting for a pullback is the plan), "at entry" (within 2% of a pullback
+     entry), or "in range". gap: % from the previous close; refGap: % from the plan's own reference price. */
+  function premarketCheck(lv, pre, prevClose) {
+    if (!lv || !pre || !(pre.last > 0)) return { sym: lv && lv.sym, status: "no pre-market trades", last: null };
+    const last = pre.last, floor = (lv.sup || []).length ? Math.min(...lv.sup) : (lv.pb || []).length ? Math.min(...lv.pb) : null;
+    const pct = (a, b) => (b > 0 ? +((a / b - 1) * 100).toFixed(1) : null);
+    let status = "in range", near = null;
+    if (floor != null && last < floor) status = "void";
+    else if (lv.brk != null && last > lv.brk) status = "extended";
+    else { near = (lv.pb || []).find(p => Math.abs(last / p - 1) <= 0.02); if (near != null) status = "at entry"; }
+    return { sym: lv.sym, status, last, hi: pre.hi, lo: pre.lo, vol: pre.vol, gap: pct(last, prevClose), refGap: pct(last, lv.ref),
+      floor, brk: lv.brk, near, overBrk: lv.brk != null ? pct(last, lv.brk) : null };
+  }
+  /* dilutionFlags: warning signs that a small company may sell new shares (which tends to sink the price).
+     filings: [{form_type, date_filed}] from the SEC index; fund: {high52, low52, shares, float}; today: YYYY-MM-DD.
+     high: an offering or shelf form (S-1, S-3, F-1, F-3, 424B*) in the last 30 days, or a price down 99%+ from its
+           52-week high (repeated reverse splits); watch: a share-authorization proxy (DEF/PRE 14A, DEF 14C) in 30 days,
+           a price down 90%+, or a float listed larger than the shares outstanding (stale count after a split, or new shares);
+     news: an 8-K or 6-K in the last 3 days (the filing itself may be the reason for a move: read it). */
+  function dilutionFlags(filings, fund, today) {
+    const flags = [], days = d => (Date.parse(today) - Date.parse(d)) / 864e5;
+    for (const f of filings || []) {
+      const ft = String(f.form_type || "").toUpperCase(), age = days(f.date_filed);
+      if (!(age >= 0)) continue;
+      if (age <= 30 && /^(S-1|S-3|F-1|F-3)(\/A)?$|^424B/.test(ft)) flags.push({ level: "high", why: ft + " filed " + f.date_filed + " (offering or shelf)" });
+      else if (age <= 30 && /^(DEF 14A|PRE 14A|DEF 14C|PRE 14C)$/.test(ft)) flags.push({ level: "watch", why: ft + " filed " + f.date_filed + " (shareholder vote: check for a share increase or reverse split)" });
+      else if (age <= 30 && ft === "425") flags.push({ level: "watch", why: "425 filed " + f.date_filed + " (merger: new shares may be issued)" });
+      else if (age <= 3 && /^(8-K|6-K)$/.test(ft)) flags.push({ level: "news", why: ft + " filed " + f.date_filed + " (read it)" });
+    }
+    const F = fund || {}, h = +F.high52, l = +F.low52, sh = +F.shares, fl = +F.float;
+    if (h > 0 && l > 0) { const down = 1 - l / h;
+      if (down >= 0.99) flags.push({ level: "high", why: "52-week low is " + (down * 100).toFixed(2) + "% under the high (likely repeated reverse splits)" });
+      else if (down >= 0.9) flags.push({ level: "watch", why: "52-week low is " + (down * 100).toFixed(0) + "% under the high" }); }
+    if (sh > 0 && fl > sh * 1.05) flags.push({ level: "watch", why: "float (" + Math.round(fl / 1e6) + "M) listed above shares outstanding (" + (sh / 1e6).toFixed(1) + "M): share count changed recently" });
+    const rank = { high: 3, watch: 2, news: 1, none: 0 }, top = flags.reduce((m, f) => (rank[f.level] > rank[m] ? f.level : m), "none");
+    return { level: flags.length ? top : "none", flags };
   }
   /* chaseCheck: is the price stretched too far to buy now? A label only, never a rule (untested; see the alert log).
      bars5: 5-minute bars, oldest first, the earlier session included so the 9-EMA and RSI(14) have a warm-up;
@@ -985,6 +1030,6 @@
     return { n: t.length, wins: w.length, losses: l.length, winMae, winMaeATR, lossMaeMedian: q(l.map(z => z.ex.mae), 0.5),
       upFirst: upFirst.length, keptMedian: q(kept, 0.5), gaveBackMedian: q(w.map(z => z.ex.gaveBack), 0.5) };
   }
-  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
+  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, dilutionFlags, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
   if (typeof module !== "undefined" && module.exports) module.exports = PB; else root.Playbook = PB;
 })(typeof self !== "undefined" ? self : globalThis);

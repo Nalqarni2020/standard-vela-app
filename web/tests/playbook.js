@@ -570,4 +570,37 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.deepEqual(back.pb, lv.pb); assert.deepEqual(back.sup, lv.sup); assert.deepEqual(back.tgt, lv.tgt);
   ok();
 }
+{ // the "SIX" list format without colons parses the same as the colon format
+  const L = P.parseLevels('$TWG $3.55\nSUPPORT 3.35 / 3.10 / 2.85\nRESISTANCE 4.06 / 4.40\nBREAK & HOLD ABOVE 4.06\nPULLBACK ENTRY 3.35 / 3.10\nTARGET 1: $4.40\nTARGET 2: $4.65')[0];
+  assert.deepEqual(L, { sym: 'TWG', ref: 3.55, brk: 4.06, pb: [3.35, 3.1], sup: [3.35, 3.1, 2.85], res: [4.06, 4.4], tgt: [4.4, 4.65] });
+  ok();
+}
+{ // VWAP hold: a heavy close above the break that sits under the session VWAP is not "held"
+  const lv = { sym: 'X', brk: 2, pb: [], sup: [1.5], res: [], tgt: [] }, bar = (t, o, h, l, c, v) => ({ t, o, h, l, c, v });
+  // a huge early spike to 3 builds VWAP near 2.6; the later close at 2.1 is above the break but under VWAP
+  const b = [bar(1, 2.5, 3, 2.4, 2.9, 1000), bar(2, 2.9, 2.9, 1.9, 1.95, 50), bar(3, 1.95, 2.15, 1.9, 2.1, 1000)];
+  const e = P.levelState(b, lv).events.find(x => x.k === 'brk');
+  assert.equal(e.state, 'above, under VWAP'); assert(e.vwap > 2.1);
+  assert.equal(P.levelState(b, lv, { vwapHold: false }).events.find(x => x.k === 'brk').state, 'held');
+  ok();
+}
+{ // premarket check: void under the floor, extended over the break, at entry near a pullback level
+  const lv = P.parseLevels('$TWG $3.55\nSUPPORT 3.35 / 3.10 / 2.85\nBREAK & HOLD ABOVE 4.06\nPULLBACK ENTRY 3.35 / 3.10\nTARGET 1: $4.40')[0];
+  const v = P.premarketCheck(lv, { last: 1.9, hi: 2.1, lo: 1.8, vol: 1e5 }, 1.7);
+  assert.equal(v.status, 'void'); assert.equal(v.floor, 2.85); near(v.gap, 11.8, 0.05); near(v.refGap, -46.5, 0.05);
+  assert.equal(P.premarketCheck(lv, { last: 4.2 }, 1.7).status, 'extended');
+  const a = P.premarketCheck(lv, { last: 3.14 }, 1.7); assert.equal(a.status, 'at entry'); assert.equal(a.near, 3.1);
+  assert.equal(P.premarketCheck(lv, { last: 3.7 }, 1.7).status, 'in range');
+  assert.equal(P.premarketCheck(lv, null, 1.7).status, 'no pre-market trades');
+  ok();
+}
+{ // dilution flags: offering forms, proxy votes, fresh 6-K, split-scarred price, float above shares
+  const f = [{ form_type: '424B4', date_filed: '2026-11-20' }, { form_type: '6-K', date_filed: '2026-12-04' }, { form_type: 'DEF 14A', date_filed: '2026-11-30' }, { form_type: 'S-1', date_filed: '2026-09-01' }];
+  const r = P.dilutionFlags(f, { high52: 2636, low52: 1.2, shares: 3.76e6, float: 44.5e6 }, '2026-12-07');
+  assert.equal(r.level, 'high');
+  assert.deepEqual(r.flags.map(x => x.level), ['high', 'news', 'watch', 'high', 'watch']);
+  assert.equal(P.dilutionFlags([], { high52: 10, low52: 8 }, '2026-12-07').level, 'none');
+  assert.equal(P.dilutionFlags([{ form_type: '8-K', date_filed: '2026-11-01' }], {}, '2026-12-07').level, 'none', 'old 8-K is not news');
+  ok();
+}
 console.log('playbook tests passed:', n);
