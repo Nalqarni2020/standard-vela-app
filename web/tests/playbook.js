@@ -654,4 +654,34 @@ near(P.projRvol(1.7e6, 1e7, 600), 1); ok();
   assert.equal(P.entryPlans(lv, { account: 1000 }, 'void').length, 0);
   ok();
 }
+{ // spike-and-fade, trade walk-forward, backtest and stats, and the pre-market catalyst flag
+  const b = []; const add = (o, h, l, c) => b.push({ t: b.length * 864e5, d: 'd' + String(b.length).padStart(3, '0'), o, h, l, c, v: 1e6 });
+  for (let k = 0; k < 20; k++) add(2.5, 2.6, 2.4, 2.5);       // ATR 0.2
+  add(2.55, 4.4, 1.9, 2.0);                                   // spike to 4.4 (+76%) and fade to 2.0
+  add(2.0, 2.2, 1.95, 2.1); add(2.1, 2.25, 2.0, 2.15);         // post-fade range: high 2.25, low 1.9
+  const s = P.spikeFade(b);
+  near(s.high, 4.4, 1e-9); near(s.base, 1.9, 1e-9); near(s.trigger, 2.25, 1e-9); assert.equal(s.daysAgo, 2);
+  near(s.stop, 1.9 - 0.25 * s.atr, 1e-9);
+  b[20].c = 4.0; assert.equal(P.spikeFade(b), null, 'a spike that kept its gains is not a fade'); b[20].c = 2.0;
+  // swingTrade: stop first, gap through the stop fills at the open, a bar touching both is a loss
+  const w = [{ o: 10, h: 10.5, l: 9.6, c: 10 }, { o: 10, h: 12.5, l: 9.9, c: 12 }];
+  assert.deepEqual([P.swingTrade(w, 0, 10, 9.5, 12, 20, false).out, P.swingTrade(w, 0, 10, 9.5, 12, 20, false).R], ['t1', 4]);
+  const g = [{ o: 10, h: 10.2, l: 9.8, c: 10 }, { o: 9, h: 9.2, l: 8.8, c: 9 }];
+  near(P.swingTrade(g, 0, 10, 9.5, 12, 20, false).R, -2, 1e-9, 'gap under the stop fills at the open');
+  const both = [{ o: 10, h: 12.5, l: 9.4, c: 10 }];
+  assert.equal(P.swingTrade(both, 0, 10, 9.5, 12, 20, false).out, 'stop');
+  assert.equal(P.swingTrade([{ o: 10.2, h: 12.5, l: 9.9, c: 10 }], 0, 10, 9.5, 12, 20, true).out, 'time', 'a limit fill bar cannot reach the target');
+  // backtest on a rising series runs and every trade has a setup, an outcome and R
+  const up = []; for (let k = 0; k < 300; k++) { const c = 5 + k * 0.02 + Math.sin(k / 3) * 0.6; up.push({ d: 'x' + String(k).padStart(3, '0'), o: c - 0.05, h: c + 0.3, l: c - 0.3, c, v: 1e6 + (k % 7) * 1e5 }); }
+  const tr = P.swingBacktest(up, up);
+  assert(tr.length > 5, 'some trades'); assert(tr.every(x => [1, 2, 3, 4].includes(x.setup) && ['t1', 'stop', 'time'].includes(x.out) && isFinite(x.R)));
+  const st = P.swingStats(tr); assert.equal(st[1].all.n + st[2].all.n + st[3].all.n + st[4].all.n, tr.length);
+  // catalyst: a 10%+ gap on real pre-market volume, a gap on thin volume, and a quiet open
+  assert.equal(P.catalystCheck({ last: 3.09, vol: 714000 }, 2.0, { float: 5e6, shares: 6e6, avgVol: 1.5e6 }).flag, 'catalyst');
+  assert.equal(P.catalystCheck({ last: 2.3, vol: 5000 }, 2.0, { float: 5e6, avgVol: 1.5e6 }).flag, 'gap, thin volume');
+  assert.equal(P.catalystCheck({ last: 2.05, vol: 900000 }, 2.0, { float: 5e6, avgVol: 1.5e6 }).flag, 'quiet');
+  assert.equal(P.catalystCheck({ last: 1.5, vol: 900000 }, 2.0, { float: 5e6 }).dir, 'down');
+  assert.equal(P.catalystCheck(null, 2.0, {}), null);
+  ok();
+}
 console.log('playbook tests passed:', n);

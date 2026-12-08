@@ -941,6 +941,137 @@
     const x = volume / base;
     return { x, base, flag: x >= 1 ? "flipping" : x >= 0.3 ? "heavy" : "normal" };
   }
+  /* spikeFade: a spike-and-fade day in the last `within` completed bars: the high ran at least `minRun` (40%) or
+     `minATR` (3) ATR above the previous close, and the close gave back at least half of that run. The spike high is
+     the level a later move is likely to retest (STAK, Dec 7: 2.64 to 4.40 and back to 2.03). base = the lowest low
+     since the spike; trigger = the highest high after the spike day (a break of the post-fade range); stop = base
+     - stop x ATR. Returns the latest such day or null. */
+  function spikeFade(bars, o) {
+    o = Object.assign({ within: 10, minRun: 0.4, minATR: 3, atr: 14, stop: 0.25 }, o || {});
+    const b = (bars || []).filter(x => x && isFinite(x.c)), i = b.length - 1;
+    if (b.length < o.atr + 3) return null;
+    for (let k = i; k >= Math.max(o.atr + 1, i - o.within + 1); k--) {
+      const pc = b[k - 1].c, run = b[k].h - pc;
+      let s = 0; for (let j = k - o.atr; j < k; j++) s += Math.max(b[j].h - b[j].l, Math.abs(b[j].h - b[j - 1].c), Math.abs(b[j].l - b[j - 1].c));
+      const a = s / o.atr;
+      if (!(pc > 0) || !(run > 0) || (run / pc < o.minRun && run < o.minATR * a)) continue;
+      if (b[k].c > pc + 0.5 * run) continue;
+      let base = b[k].l, trig = null;
+      for (let j = k + 1; j <= i; j++) { base = Math.min(base, b[j].l); trig = trig == null ? b[j].h : Math.max(trig, b[j].h); }
+      return { date: b[k].d, idx: k, prevClose: pc, high: b[k].h, close: b[k].c, runPct: run / pc * 100, gaveBack: (b[k].h - b[k].c) / run,
+        atr: a, base, stop: base - o.stop * a, trigger: trig, target: b[k].h, daysAgo: i - k };
+    }
+    return null;
+  }
+  /* swingTrade: walk a trade forward from bar j (entry already filled at `entry` on bar j). The stop is checked first
+     on every bar (a gap under it fills at the open), then target 1 (a gap over it fills at the open); a bar that
+     touches both counts as a loss. sameBar = the entry filled inside bar j (a limit order touched): that bar can stop the
+     trade but cannot reach the target, since its high may have come before the fill. After `hold` bars the trade is
+     closed at that bar's close. R = gain / (entry - stop); ret = gain / entry. */
+  function swingTrade(b, j, entry, stop, t1, hold, sameBar) {
+    const risk = entry - stop; if (!(risk > 0)) return null;
+    for (let k = j; k < Math.min(b.length, j + hold); k++) {
+      const x = b[k], first = k === j && !sameBar;
+      if (!first && x.l <= stop) { const px = Math.min(x.o, stop); return { out: "stop", exitIdx: k, px, R: (px - entry) / risk, bars: k - j + 1 }; }
+      if (first && x.l <= stop) return { out: "stop", exitIdx: k, px: stop, R: -1, bars: 1 };
+      if (x.h >= t1 && !(first === false && k === j && sameBar)) { const px = Math.max(x.o, t1); return { out: "t1", exitIdx: k, px, R: (px - entry) / risk, bars: k - j + 1 }; }
+    }
+    const k = Math.min(b.length, j + hold) - 1; if (k < j) return null;
+    return { out: "time", exitIdx: k, px: b[k].c, R: (b[k].c - entry) / risk, bars: k - j + 1, open: j + hold > b.length };
+  }
+  /* swingBacktest: the swing setups of one stock replayed day by day, using only the bars known at each step.
+     bars = daily bars oldest first ({d,o,h,l,c,v}); spy = SPY daily bars for the market tag (above its 50-day average).
+     Setup 1, base bounce: the day's low touches the zone top (from the bars before that day) after the previous low was
+       above it; entry at the zone top (or the open when it opens below), stop and target 1 as drawn. Tagged "ext" when
+       the close before the touch was more than ext % above the zone (the "extended, wait for a pullback" case).
+     Setup 2, breakout close: the close crosses above the trigger drawn the day before; entry at the next open (skipped
+       when it opens under the stop or at/over target 1).
+     Setup 4, breakout confirmed: setup 2 where the next day also closed above the trigger; entry at that day-2 close.
+     Setup 3, spike retest: after a spike-and-fade day (spikeFade), the close crosses above the post-fade range high;
+       entry at the next open, stop under the post-fade low, target = the spike high.
+     One open trade per setup at a time; trades still open at the end are dropped. Skipped: entries under minPx, and
+     stops closer than minRisk x ATR to the entry (a gap through such a stop costs dozens of R). */
+  function swingBacktest(bars, spy, o) {
+    o = Object.assign({ warm: 60, hold: 20, ext: 25, minRisk: 0.2, minPx: 0.5 }, o || {});
+    const b = (bars || []).filter(x => x && isFinite(x.c) && x.c > 0), out = [];
+    const mk = {}; if (spy && spy.length) { const E = En(), c = spy.map(x => x.c), m = E.sma(c, 50); spy.forEach((x, i) => { if (m[i] != null) mk[x.d] = x.c > m[i]; }); }
+    let free1 = 0, free2 = 0, free3 = 0, free4 = 0;
+    // a stop closer than minRisk x ATR to the entry is noise, and a trade under minPx is not playable: both are skipped
+    const ok = (entry, stop, atr) => entry >= o.minPx && entry - stop >= o.minRisk * atr;
+    for (let i = o.warm; i < b.length; i++) {
+      const r = swingSetups(b.slice(Math.max(0, i - 200), i), o.swing);   // levels known before day i
+      if (!r) continue;
+      let v20 = 0, s50 = 0; for (let k = i - 20; k < i; k++) v20 += b[k].v / 20; for (let k = i - 50; k < i; k++) s50 += b[k].c / 50;
+      // vol = the signal day's volume / the 20-day average before it; trend = the close before day i above its 50-day average
+      const tag = { date: b[i].d, mkt: mk[b[i].d], px: b[i - 1].c, atrPct: r.atr / b[i - 1].c * 100, vol: v20 > 0 ? b[i].v / v20 : null, trend: b[i - 1].c > s50 };
+      // setup 1
+      if (i >= free1 && r.base && r.base.targets.length && b[i - 1].l > r.base.hi && b[i].l <= r.base.hi && b[i].o > r.base.stop && ok(Math.min(b[i].o, r.base.hi), r.base.stop, r.atr)) {
+        const entry = Math.min(b[i].o, r.base.hi), t = swingTrade(b, i, entry, r.base.stop, r.base.targets[0], o.hold, true);
+        if (t && !t.open) { out.push(Object.assign({ setup: 1, entry, stop: r.base.stop, t1: r.base.targets[0], ext: r.base.extPct > o.ext }, tag, t)); free1 = t.exitIdx + 1; }
+      }
+      // setup 2: the close of day i crosses the trigger drawn before day i
+      if (i >= free2 && i + 1 < b.length && r.breakout && r.breakout.targets.length && b[i].c > r.breakout.trigger && b[i - 1].c <= r.breakout.trigger) {
+        const entry = b[i + 1].o, t1 = r.breakout.targets[0];
+        if (entry > r.breakout.stop && entry < t1 && ok(entry, r.breakout.stop, r.atr)) {
+          const t = swingTrade(b, i + 1, entry, r.breakout.stop, t1, o.hold, false);
+          if (t && !t.open) { out.push(Object.assign({ setup: 2, entry, stop: r.breakout.stop, t1 }, tag, t)); free2 = t.exitIdx + 1; }
+        }
+        // setup 4 = setup 2 confirmed: day 2 also closed above the trigger; entry at that close
+        const e4 = b[i + 1].c;
+        if (i >= free4 && e4 > r.breakout.trigger && e4 > r.breakout.stop && e4 < t1 && i + 2 < b.length && ok(e4, r.breakout.stop, r.atr)) {
+          const t = swingTrade(b, i + 2, e4, r.breakout.stop, t1, o.hold, false);
+          if (t && !t.open) { out.push(Object.assign({ setup: 4, entry: e4, stop: r.breakout.stop, t1 }, tag, t)); free4 = t.exitIdx + 1; }
+        }
+      }
+      // setup 3: spike retest
+      if (i >= free3 && i + 1 < b.length) {
+        const s = spikeFade(b.slice(Math.max(0, i - 200), i));
+        if (s && s.trigger != null && s.daysAgo >= 1 && b[i].c > s.trigger && b[i - 1].c <= s.trigger) {
+          const entry = b[i + 1].o;
+          if (entry > s.stop && entry < s.target && ok(entry, s.stop, s.atr)) {
+            const t = swingTrade(b, i + 1, entry, s.stop, s.target, o.hold, false);
+            if (t && !t.open) { out.push(Object.assign({ setup: 3, entry, stop: s.stop, t1: s.target, spikeRun: s.runPct }, tag, t)); free3 = t.exitIdx + 1; }
+          }
+        }
+      }
+    }
+    return out;
+  }
+  /* swingStats: win rate and average R of backtest trades, overall and by tag. A "win" is target 1 before the stop. */
+  function swingStats(trades) {
+    const one = t => { const n = t.length; if (!n) return { n: 0 };
+      const R = t.map(x => x.R).sort((a, b) => a - b), sum = R.reduce((a, b) => a + b, 0);
+      return { n, win: t.filter(x => x.out === "t1").length / n, stop: t.filter(x => x.out === "stop").length / n, time: t.filter(x => x.out === "time").length / n,
+        avgR: sum / n, medR: R[Math.floor(n / 2)], avgRet: t.reduce((a, x) => a + (x.px / x.entry - 1), 0) / n,
+        bars: t.reduce((a, x) => a + x.bars, 0) / n }; };
+    const res = {};
+    for (const s of [1, 2, 3, 4]) {
+      const t = trades.filter(x => x.setup === s);
+      res[s] = { all: one(t), mktUp: one(t.filter(x => x.mkt === true)), mktDown: one(t.filter(x => x.mkt === false)),
+        under5: one(t.filter(x => x.px < 5)), over5: one(t.filter(x => x.px >= 5)),
+        vol2x: one(t.filter(x => x.vol >= 2)), volLow: one(t.filter(x => x.vol != null && x.vol < 1)),
+        trendUp: one(t.filter(x => x.trend)), trendDown: one(t.filter(x => !x.trend)),
+        best: one(t.filter(x => x.vol >= 2 && x.trend && x.mkt === true)) };
+      if (s === 1) { res[s].ext = one(t.filter(x => x.ext)); res[s].notExt = one(t.filter(x => !x.ext)); }
+    }
+    return res;
+  }
+  /* catalystCheck: does the pre-market look like news? Price levels cannot see a catalyst coming (STAK gapped from 2.00
+     to 3.09 before the open), but the pre-market can show one has arrived. pre = {last, vol} for today's pre-market;
+     prevClose = the last regular close; fund = {float, shares, avgVol}. gap = last / prevClose - 1; xAvg = pre-market
+     volume / the average daily volume; xFloat = pre-market volume / the shares free to trade (the smaller of float and
+     shares). flag "catalyst" when the gap is 10% or more either way AND pre-market volume is at least 20% of a normal
+     day or 5% of the float; "gap, thin volume" when it gapped on little volume (easy to fade); "quiet" otherwise.
+     Read the news before acting on either. */
+  function catalystCheck(pre, prevClose, fund) {
+    if (!pre || !(pre.last > 0) || !(prevClose > 0)) return null;
+    const f = fund || {}, gap = pre.last / prevClose - 1, vol = +pre.vol || 0;
+    const base = [f.float, f.shares].map(Number).filter(v => v > 0), fl = base.length ? Math.min(...base) : null;
+    const xAvg = f.avgVol > 0 ? vol / f.avgVol : null, xFloat = fl ? vol / fl : null;
+    const big = Math.abs(gap) >= 0.1, heavy = (xAvg != null && xAvg >= 0.2) || (xFloat != null && xFloat >= 0.05);
+    return { gapPct: +(gap * 100).toFixed(1), vol, xAvg: xAvg == null ? null : +xAvg.toFixed(2), xFloat: xFloat == null ? null : +xFloat.toFixed(3),
+      dir: gap >= 0 ? "up" : "down", flag: big && heavy ? "catalyst" : big ? "gap, thin volume" : "quiet" };
+  }
   /* followThrough: the day after a setup 2 signal. daily = completed daily bars (oldest first, today excluded);
      yesterday's trigger comes from swingSetups on the bars before yesterday. If yesterday CLOSED above it, today is
      day 2: "holding" while the live price stays above the trigger (confirmed at today's close), "failed" under it.
@@ -1124,6 +1255,6 @@
     return { n: t.length, wins: w.length, losses: l.length, winMae, winMaeATR, lossMaeMedian: q(l.map(z => z.ex.mae), 0.5),
       upFirst: upFirst.length, keptMedian: q(kept, 0.5), gaveBackMedian: q(w.map(z => z.ex.gaveBack), 0.5) };
   }
-  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, spreadCheck, exitPlan, entryPlans, dilutionFlags, swingSetups, floatTurnover, followThrough, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
+  const PB = { normCdf, normInv, moments, deflatedSharpe, variance, gate, sizePlan, prep, SETUPS, setupsAt, simulate, rSummary, evidence, volShare, projRvol, orbPlan, halfHour, edgeReport, hpTrend, hpSeries, HP, bottomWatch, liquid, sessionsUntil, nextReport, earningsInside, matchPlans, manage, checkMove, liquidityGrade, MOVES, moverStudy, earnEvents, resolveSignal, insiderClusters, washSale, momentum12_1, rsRanks, insiderStudy, indicatorsAt, accumulation, accStudy, emaPullbackFn, rsRankSeries, parseLevels, levelState, premarketCheck, spreadCheck, exitPlan, entryPlans, dilutionFlags, swingSetups, spikeFade, swingTrade, swingBacktest, swingStats, catalystCheck, floatTurnover, followThrough, chaseCheck, screenMovers, suggestLevels, levelsText, dayTradeGuard, smallCapRisk, splitsFrom, autoLevels, levelConfluence, excursion, excursionReport, AUTO_NAMES };
   if (typeof module !== "undefined" && module.exports) module.exports = PB; else root.Playbook = PB;
 })(typeof self !== "undefined" ? self : globalThis);

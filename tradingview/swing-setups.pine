@@ -28,10 +28,31 @@ showS1   = input.bool(true, "Show setup 1 (base bounce)")
 showS2   = input.bool(true, "Show setup 2 (breakout close)")
 showTbl  = input.bool(true, "Show summary table")
 extBars  = input.int(12, "Lines extend right (bars)", minval = 1, maxval = 100)
+showSpk  = input.bool(true, "Show spike retest (③)")
+showOdds = input.bool(true, "Show backtest odds")
+// Backtest odds (tools/swing-backtest.js, 5 years of daily bars, 145 stocks): target 1 before the stop %, average R.
+// Update these after re-running the backtest. First number: under $5; second: $5 and up.
+b1WinU = input.float(27, "Odds 1: T1 % (under $5)", group = "Backtest odds")
+b1RU = input.float(-0.05, "Odds 1: avg R (under $5)", group = "Backtest odds")
+b1WinO = input.float(29, "Odds 1: T1 % ($5+)", group = "Backtest odds")
+b1RO = input.float(0.16, "Odds 1: avg R ($5+)", group = "Backtest odds")
+b2WinU = input.float(37, "Odds 2: T1 % (under $5)", group = "Backtest odds")
+b2RU = input.float(-0.13, "Odds 2: avg R (under $5)", group = "Backtest odds")
+b2WinO = input.float(41, "Odds 2: T1 % ($5+)", group = "Backtest odds")
+b2RO = input.float(-0.05, "Odds 2: avg R ($5+)", group = "Backtest odds")
+b4WinU = input.float(44, "Odds 4: T1 % (under $5)", group = "Backtest odds")
+b4RU = input.float(-0.06, "Odds 4: avg R (under $5)", group = "Backtest odds")
+b4WinO = input.float(46, "Odds 4: T1 % ($5+)", group = "Backtest odds")
+b4RO = input.float(0.01, "Odds 4: avg R ($5+)", group = "Backtest odds")
+b3WinU = input.float(45, "Odds 3: T1 % (under $5)", group = "Backtest odds")
+b3RU = input.float(0.11, "Odds 3: avg R (under $5)", group = "Backtest odds")
+b3WinO = input.float(49, "Odds 3: T1 % ($5+)", group = "Backtest odds")
+b3RO = input.float(0.64, "Odds 3: avg R ($5+)", group = "Backtest odds")
 
 AR = lang == "العربية"
 say(string a, string e) => AR ? a : e
 px(float v) => str.tostring(v, format.mintick)
+oddsTxt(float w, float r) => say("تاريخياً: هدف ١ قبل الوقف " + str.tostring(w, "#") + "% · متوسط " + str.tostring(r, "#.##") + "R", "History: T1 before stop " + str.tostring(w, "#") + "% · avg " + str.tostring(r, "#.##") + "R")
 
 // ---------- swing levels, collected bar by bar
 atr = ta.sma(ta.tr(true), atrLen)
@@ -59,7 +80,7 @@ recentHi = ta.highest(high, pivLen)
 var line[]  LN = array.new_line()
 var label[] LB = array.new_label()
 var box     ZB = na
-var table   TB = table.new(position.top_right, 2, 6, bgcolor = color.new(color.black, 20), border_width = 1)
+var table   TB = table.new(position.top_right, 2, 11, bgcolor = color.new(color.black, 20), border_width = 1)
 
 clearAll() =>
     for ln in LN
@@ -86,6 +107,8 @@ targetsFrom(float[] sorted, float start, float gap, float cap, int n) =>
 var float trig = na
 var float stop1 = na
 var float stop2 = na
+var float spkTrig = na
+var float spkStop = na
 
 if barstate.islast
     clearAll()
@@ -153,9 +176,36 @@ if barstate.islast
             k2 += 1
             level(v, bar_index - 20, say("هدف " + str.tostring(k2) + " ②", "Target " + str.tostring(k2) + " ②"), color.new(color.green, 40), line.style_dashed)
 
+    // spike retest ③: a spike-and-fade day in the last 10 bars (high 40%+ or 3 ATR over the previous close, gave back
+    // half the run or more). Target = the spike high; trigger = the highest high after it; stop under the post-fade low.
+    float spH = na
+    float spBase = na
+    float spTrig = na
+    int spOff = na
+    for k = 0 to 9
+        if na(spOff) and bar_index - k > atrLen + 1
+            float pc = close[k + 1]
+            float run = high[k] - pc
+            float a0 = atr[k + 1]
+            if run > 0 and (run / pc >= 0.4 or run >= 3 * a0) and close[k] <= pc + 0.5 * run
+                spOff := k
+                spH := high[k]
+                spBase := low[k]
+                if k > 0
+                    for j = 0 to k - 1
+                        spBase := math.min(spBase, low[j])
+                        spTrig := na(spTrig) ? high[j] : math.max(spTrig, high[j])
+    spkTrig := spTrig
+    spkStop := na(spBase) ? na : spBase - stopATR * atr
+    if showSpk and not na(spOff)
+        level(spH, bar_index - spOff, say("قمة الاندفاع — هدف ③", "Spike high — target ③"), color.new(color.purple, 0), line.style_dashed)
+        if not na(spTrig) and spTrig < spH
+            level(spTrig, bar_index - spOff, say("كسر نطاق ما بعد الاندفاع ③", "Post-spike range break ③"), color.new(color.fuchsia, 0), line.style_solid)
+        level(spkStop, bar_index - spOff, say("وقف ③", "Stop ③"), color.new(color.red, 50), line.style_dotted)
+
     // summary: risk per share as % of the entry
     if showTbl
-        table.clear(TB, 0, 0, 1, 5)
+        table.clear(TB, 0, 0, 1, 10)
         float r1 = (zHi - stop1) / zHi * 100
         table.cell(TB, 0, 0, say("① ارتداد من القاعدة", "① Base bounce"), text_color = color.white, text_size = size.small)
         table.cell(TB, 1, 0, px(lo) + " – " + px(zHi), text_color = color.white, text_size = size.small)
@@ -169,7 +219,18 @@ if barstate.islast
             table.cell(TB, 1, 3, px(trig), text_color = color.white, text_size = size.small)
             table.cell(TB, 0, 4, say("الوقف / المخاطرة", "Stop / risk"), text_color = color.white, text_size = size.small)
             table.cell(TB, 1, 4, px(stop2) + "  (" + str.tostring(r2, "#.#") + "%)", text_color = color.white, text_size = size.small)
-        table.cell(TB, 0, 5, say("خطة وليست توقعاً", "A plan, not a prediction"), text_color = color.gray, text_size = size.tiny)
+        bool u5 = c < 5
+        if showOdds
+            table.cell(TB, 0, 5, say("① القاعدة", "① Base"), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 1, 5, oddsTxt(u5 ? b1WinU : b1WinO, u5 ? b1RU : b1RO), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 0, 6, say("② الاختراق (افتتاح الغد)", "② Breakout (next open)"), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 1, 6, oddsTxt(u5 ? b2WinU : b2WinO, u5 ? b2RU : b2RO), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 0, 7, say("② بعد تأكيد اليوم الثاني", "② After a day-2 close"), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 1, 7, oddsTxt(u5 ? b4WinU : b4WinO, u5 ? b4RU : b4RO), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 0, 8, say("③ إعادة اختبار القمة", "③ Spike retest"), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 1, 8, oddsTxt(u5 ? b3WinU : b3WinO, u5 ? b3RU : b3RO), text_color = color.gray, text_size = size.tiny)
+            table.cell(TB, 0, 9, say("متوسط قرب ٠R = لا أفضلية وحده", "Avg near 0R = no edge on its own"), text_color = color.orange, text_size = size.tiny)
+        table.cell(TB, 0, 10, say("خطة وليست توقعاً", "A plan, not a prediction"), text_color = color.gray, text_size = size.tiny)
 
 // ---------- alerts (set them on the daily chart, "Once per bar close")
 crossUp   = ta.crossover(close, trig)
@@ -178,3 +239,9 @@ lostBreak = ta.crossunder(close, stop2)
 alertcondition(crossUp, "② Close above the trigger", "{{ticker}}: daily close above the setup 2 trigger ({{close}})")
 alertcondition(lostBase, "① Closed under the base stop", "{{ticker}}: closed under the setup 1 stop ({{close}})")
 alertcondition(lostBreak, "② Closed under the breakout stop", "{{ticker}}: closed under the setup 2 stop ({{close}})")
+confirmed = close > trig and close[1] > trig and close[2] <= trig
+spkBreak  = ta.crossover(close, spkTrig)
+spkLost   = ta.crossunder(close, spkStop)
+alertcondition(confirmed, "② Day 2 confirmed", "{{ticker}}: second daily close above the setup 2 trigger ({{close}})")
+alertcondition(spkBreak, "③ Close above the post-spike range", "{{ticker}}: daily close above the post-spike range high ({{close}}); target the spike high")
+alertcondition(spkLost, "③ Closed under the spike stop", "{{ticker}}: closed under the spike-retest stop ({{close}})")

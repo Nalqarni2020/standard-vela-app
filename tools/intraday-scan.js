@@ -126,14 +126,30 @@ const entryExtras = (sym, px, e, targets) => { e.spread = spread(sym); const oh 
   if (e.size) e.exit = exitPlan(px, e.size, targets); };
 const planStop = (lv, px) => { const under = [...(lv.sup || []), ...(lv.pb || [])].filter(v => v < px).sort((a, b) => b - a); return under.length ? under[0] : null; };
 const plans = new Map([...mine, ...sugg].map(l => [l.sym, l]));
+/* Historical odds on every swing event, from tools/swing-backtest.js (5 years of daily bars): how often target 1 came
+   before the stop, and the average result in R, for that setup and price band (under or over $5). cfg.swingStats =
+   a stats file; default tools/swing-stats.json. */
+const statsFile = cfg.swingStats || path.join(__dirname, 'swing-stats.json');
+const swingStats = fs.existsSync(statsFile) ? JSON.parse(fs.readFileSync(statsFile, 'utf8')).stats : null;
+const SETUP_OF = { sw1: 1, sw2: 2, sw2ft: 4, spk: 3 };
+const odds = (k, px) => { const st = swingStats && swingStats[SETUP_OF[k]]; if (!st || px == null) return null;
+  const v = st[px < 5 ? 'under5' : 'over5'] && st[px < 5 ? 'under5' : 'over5'].n >= 30 ? st[px < 5 ? 'under5' : 'over5'] : st.all;
+  return v && v.n ? { n: v.n, t1: +(v.win * 100).toFixed(0), avgR: +v.avgR.toFixed(2), band: px < 5 ? 'under $5' : '$5+' } : null; };
 for (const w of swing) {
   const d = (bars[w.sym] || []).filter(x => x.d < TODAY), ft = w.last != null ? P.followThrough(d, w.last) : null;
   w.turnover = turnover(w.sym); w.followThrough = ft;
   if (ft) w.events.push({ k: 'sw2ft', state: ft.state === 'holding' ? 'day 2 holding above the trigger (confirm at the close)' : 'day 2 failed: back under the trigger', level: ft.trigger, stop: ft.stop, ftState: ft.state });
+  /* Spike retest: after a spike-and-fade day (the last 10 sessions), trading above the post-fade range high; the
+     target is the spike high, the stop under the post-fade low. A daily close above the range high is the signal. */
+  const sp = d.length > 20 ? P.spikeFade(d) : null;
+  w.spike = sp && { date: sp.date, high: sp.high, runPct: +sp.runPct.toFixed(0), base: sp.base, stop: +sp.stop.toFixed(4), trigger: sp.trigger, daysAgo: sp.daysAgo };
+  if (sp && sp.trigger != null && w.last != null && w.last > sp.trigger && w.last < sp.high)
+    w.events.push({ k: 'spk', state: 'above the post-spike range high ' + sp.trigger + ' (target the spike high ' + sp.high + '; needs a close above)', level: sp.trigger, stop: +sp.stop.toFixed(4), target: sp.high });
+  for (const e of w.events) { const o = odds(e.k, w.last); if (o) e.odds = o; }
   for (const e of w.events) if (e.k !== 'swStop' && !(e.k === 'sw2ft' && e.ftState === 'failed')) {
     e.size = size(w.last, e.stop);
     const s = w.setups || {}, prev = e.k === 'sw2ft' ? P.swingSetups((bars[w.sym] || []).filter(x => x.d < TODAY).slice(0, -1)) : null;
-    const tg = e.k === 'sw1' ? (s.base || {}).targets : e.k === 'sw2ft' ? ((prev && prev.breakout) || {}).targets : (s.breakout || {}).targets;
+    const tg = e.k === 'spk' ? [e.target] : e.k === 'sw1' ? (s.base || {}).targets : e.k === 'sw2ft' ? ((prev && prev.breakout) || {}).targets : (s.breakout || {}).targets;
     entryExtras(w.sym, w.last, e, tg || []);
   }
 }
