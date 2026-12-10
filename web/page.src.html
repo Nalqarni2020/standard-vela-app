@@ -290,6 +290,7 @@ table { border-collapse: collapse; width: 100%; }
           <label><input type="checkbox" data-study="rsi"> RSI 14</label>
           <label><input type="checkbox" data-study="macd"> MACD 12 26 9</label>
           <label><input type="checkbox" data-study="levels" checked> Standard levels</label>
+          <label><input type="checkbox" data-study="plan" checked> Your plan levels</label>
         </div>
       </div>
       <div class="legend" id="legendV"></div>
@@ -419,7 +420,7 @@ table { border-collapse: collapse; width: 100%; }
 
   <section id="view-app" hidden></section>
 
-  <p class="foot" data-i18n="foot">This desk describes a written standard. It is not a recommendation to buy or sell any security. Trading can lose money. Prices come from your Robinhood connection and are read when you load or refresh. The desk never places an order with a broker.</p>
+  <p class="foot" data-i18n="foot">This desk describes a written standard. It is not a recommendation to buy or sell any security. Trading can lose money. Prices come from your Robinhood connection and are read when you load or refresh, and every 30 seconds while the market is open. The desk never places an order with a broker.</p>
 </main>
 <div class="toast" id="toast" hidden></div>
 
@@ -540,6 +541,21 @@ async function fetchAll(sym, fresh) {
   if (!out.daily.length) throw new DeskError("not_found", "No US listing with daily history was found for " + sym + ".");
   return out;
 }
+/* Every 30 seconds while the market is open: the quote and today's 5-minute bars only (a full reload runs every 5 minutes). */
+async function liveTick() {
+  const d = S.data, sym = S.sym; if (!d || S.loading || S.example || d.sym !== sym) return;
+  const now = Date.now();
+  const [q, h] = await Promise.all([
+    call("get_equity_quotes", { symbols: [sym, "SPY"] }, 0),
+    call("get_equity_historicals", { symbols: [sym], start_time: iso(now - DAY), interval: "5minute", bounds: "regular", adjustment_type: "split" }, 0),
+  ]);
+  if (S.data !== d) return;
+  const qs = ((q && q.results) || []).map(parseQuote).filter(Boolean);
+  d.quote = qs.find(x => x.symbol === sym) || d.quote; d.spyQuote = qs.find(x => x.symbol === "SPY") || d.spyQuote;
+  const row = ((h && h.results) || []).find(r => r.symbol === sym), nb = E.parseBars(row && row.bars);
+  if (nb.length) { const m = new Map(d.i5.map(b => [b.t, b])); nb.forEach(b => m.set(b.t, b)); d.i5 = [...m.values()].sort((a, b) => a.t - b.t); }
+  d.fetchedAt = now; recompute(); render();
+}
 async function fetchIntraday(sym, now, st) {
   const spans = [24, 12, 6];
   let lastErr;
@@ -603,6 +619,49 @@ function displayDaily() {
   }
   return bars;
 }
+/* ---------- live charts ----------
+   The charts add a forming 5-minute candle from the last trade while the market is open; the rules keep reading closed bars only. */
+function liveI5() {
+  const d = S.data; if (!d || !d.i5.length) return d ? d.i5 : [];
+  const q = d.quote, now = Date.now(); if (!q || !q.last || !marketOpen(q, now)) return d.i5;
+  const last = d.i5[d.i5.length - 1], bt = Math.floor((q.lastTime || now) / 300000) * 300000;
+  if (bt <= last.t || E.ny(bt).date !== E.ny(last.t).date) return d.i5;
+  let lb = S.live;
+  if (!lb || lb.sym !== d.sym || lb.t !== bt) lb = S.live = { sym: d.sym, t: bt, o: last.c, h: Math.max(last.c, q.last), l: Math.min(last.c, q.last) };
+  lb.h = Math.max(lb.h, q.last); lb.l = Math.min(lb.l, q.last);
+  return d.i5.concat([{ t: bt, d: E.ny(bt).date, o: lb.o, h: lb.h, l: lb.l, c: q.last, v: 0, provisional: true }]);
+}
+function chartSeries(tf) { if (tf === "day") return series("day"); const s = liveI5(); return tf === "15m" ? E.aggregate(s, 15) : s; }
+/* Your pasted day-trading plan (the Playbook's levels list), drawn on the charts of the stock it names. */
+const PlanLv = {
+  text: "", list: null, date: "", at: 0,
+  async refresh(force) {
+    if (!force && this.at && Date.now() - this.at < 300000) return false; this.at = Date.now();
+    let v = null;
+    try {
+      const c = window.claude;
+      if (c && c.use) {
+        const [db, user] = await Promise.all([c.use("db"), c.use("user")]); const id = db && user ? await user.id() : null;
+        if (id) { const snap = await db.collection("data/users/" + id).doc("levels").get(); const ok = snap && (typeof snap.exists === "function" ? snap.exists() : snap.exists); if (ok) v = snap.data(); }
+      }
+    } catch (e) { v = null; }
+    if (!v || !v.text) v = load("pbLevels", null);
+    this.text = (v && v.text) || ""; this.list = null; this.date = (v && v.date) || "";
+    return true;
+  },
+  // parsed on first use: the Playbook rules file loads after this script
+  parsed() { if (!this.list) { const P = window.Playbook; if (!P || !P.parseLevels) return []; this.list = this.text ? P.parseLevels(this.text) : []; } return this.list; },
+  lines(sym, ref) {
+    const p = this.parsed().find(l => l.sym === sym); if (!p) return [];
+    const ok = y => y != null && isFinite(y) && (!ref || Math.abs(y / ref - 1) <= 0.35), out = [];
+    if (ok(p.brk)) out.push({ y: p.brk, color: tok("--amber"), label: "Break " + px(p.brk) });
+    p.pb.forEach((y, k) => { if (ok(y)) out.push({ y, color: tok("--teal"), label: "PB" + (k + 1) + " " + px(y), dash: [5, 3] }); });
+    p.tgt.slice(0, 2).forEach((y, k) => { if (ok(y)) out.push({ y, color: tok("--up"), label: "Tgt " + (k + 1) + " " + px(y), dash: [2, 3] }); });
+    const sup = p.sup.length ? p.sup[p.sup.length - 1] : null;
+    if (ok(sup) && !p.pb.includes(sup)) out.push({ y: sup, color: tok("--down"), label: "Support " + px(sup) });
+    return out;
+  },
+};
 function recompute() {
   if (!S.data) { S.result = null; return; }
   const d = S.data, now = Date.now();
@@ -621,7 +680,7 @@ function setStatus() {
   if (S.example) bits.push("<span>Example data</span>");
   else if (d) {
     const open = d.quote && marketOpen(d.quote, Date.now());
-    bits.push("<span>" + (open ? "Market open" : "Market closed") + "</span>");
+    bits.push("<span>" + (open ? "Market open · live, updates every 30 s" : "Market closed") + "</span>");
     bits.push("<span>Read " + esc(nyTime(d.fetchedAt)) + " New York</span>");
     if (d.quote && d.quote.lastTime) bits.push("<span>Last trade " + esc(nyTime(d.quote.lastTime)) + "</span>");
     if (d.intraErr) bits.push('<span class="err">Intraday: ' + esc(d.intraErr) + "</span>");
@@ -787,7 +846,7 @@ function renderQuote(box) {
 function tok(n) { return getComputedStyle(document.documentElement).getPropertyValue(n).trim(); }
 function clearCanvas(c) { const x = c.getContext("2d"); x.clearRect(0, 0, c.width, c.height); }
 function drawStdChart() {
-  const bars = series(S.tf), r = S.result; if (!bars.length) { clearCanvas($("#chartStd")); return; }
+  const bars = chartSeries(S.tf), r = S.result; if (!bars.length) { clearCanvas($("#chartStd")); return; }
   const c = bars.map(b => b.c);
   const lines = [], levels = [];
   if (S.tf === "day") {
@@ -801,7 +860,8 @@ function drawStdChart() {
   }
   if (r && r.t1 != null) levels.push({ y: r.t1, color: tok("--up"), label: "T1 " + px(r.t1), dash: [2, 3] });
   if (r && r.t2 != null) levels.push({ y: r.t2, color: tok("--up"), label: "T2 " + px(r.t2), dash: [8, 4] });
-  legend($("#legendStd"), lines.concat([{ color: tok("--teal-wash"), label: "Entry band", block: 1 }]));
+  const plan = PlanLv.lines(S.sym, bars[bars.length - 1].c); levels.push(...plan);
+  legend($("#legendStd"), lines.concat([{ color: tok("--teal-wash"), label: "Entry band", block: 1 }], plan.length ? [{ color: tok("--amber"), label: "Your plan " + (PlanLv.date || ""), block: 1 }] : []));
   Chart.draw($("#chartStd"), { bars, lines, levels, band: r && r.band, count: S.tf === "day" ? 90 : S.tf === "5m" ? 156 : 130, intraday: S.tf !== "day", panes: ["vol"] });
 }
 function legend(el, items) { el.innerHTML = items.map(i => '<span><i style="background:' + i.color + (i.block ? ";height:8px" : "") + '"></i>' + esc(i.label) + "</span>").join(""); }
@@ -955,8 +1015,8 @@ function renderVela() {
 }
 function renderWorkshop() {
   renderQuote($("#quoteBoxV"));
-  $$("#studyToggles input").forEach(i => { i.checked = !!S.studies[i.dataset.study]; });
-  const bars = series(S.tf); if (!bars.length) { clearCanvas($("#chartV")); return; }
+  $$("#studyToggles input").forEach(i => { const k = i.dataset.study; i.checked = k === "plan" ? S.studies.plan !== 0 : !!S.studies[k]; });
+  const bars = chartSeries(S.tf); if (!bars.length) { clearCanvas($("#chartV")); return; }
   const c = bars.map(b => b.c), st = S.studies, lines = [], levels = [], panes = ["vol"];
   if (st.s8) lines.push({ vals: E.sma(c, 8), color: tok("--amber"), label: "SMA 8" });
   if (st.e20) lines.push({ vals: E.ema(c, 20), color: tok("--teal"), label: "EMA 20" });
@@ -967,6 +1027,7 @@ function renderWorkshop() {
   if (st.vwap && S.tf !== "day") lines.push({ vals: E.sessionVWAP(bars), color: tok("--amber"), label: "VWAP", width: 2 });
   const r = S.result;
   if (st.levels && r && r.shelf) { levels.push({ y: r.shelf.level, color: tok("--teal"), label: "Shelf " + px(r.shelf.level) }); levels.push({ y: r.stop, color: tok("--down"), label: "Stop " + px(r.stop), dash: [5, 4] }); }
+  if (st.plan !== 0) levels.push(...PlanLv.lines(S.sym, bars[bars.length - 1].c));
   if (st.rsi) panes.push("rsi"); if (st.macd) panes.push("macd");
   legend($("#legendV"), lines);
   Chart.draw($("#chartV"), { bars, lines, levels, band: st.levels && r ? r.band : null, count: S.tf === "day" ? 160 : S.tf === "5m" ? 234 : 156, intraday: S.tf !== "day", panes, rsi: st.rsi ? E.rsi(c, 14) : null, macd: st.macd ? E.macd(c) : null });
@@ -1482,14 +1543,19 @@ applyLang(); route();
   try { mcp = window.claude && window.claude.use ? await window.claude.use("mcp") : null; } catch (e) { mcp = null; }
   S.mcp = mcp; S.example = !mcp;
   try { Desk.sample = window.claude && window.claude.use ? await window.claude.use("sample") : null; } catch (e) { Desk.sample = null; }
-  Desk.Chart = Chart; Desk.LABEL = LABEL;
+  Desk.Chart = Chart; Desk.LABEL = LABEL; Desk.PlanLv = PlanLv;
   Desk.booted = true;
   if (APPS.includes(S.view)) Desk.show(S.view);
   await loadSymbol(S.sym, false);
+  PlanLv.refresh(true).then(() => { let k = 0; const go = () => { if (window.Playbook || ++k > 20) render(); else setTimeout(go, 500); }; go(); }).catch(() => {});
+  let ticks = 0;
   setInterval(() => {
     if (document.hidden || S.loading || S.example || !S.data) return;
-    if (marketOpen(S.data.quote, Date.now())) loadSymbol(S.sym, true);
-  }, 60000);
+    if (!marketOpen(S.data.quote, Date.now())) return;
+    ticks++;
+    PlanLv.refresh(false).then(ch => { if (ch) render(); }).catch(() => {});
+    if (ticks % 10 === 0) loadSymbol(S.sym, true); else liveTick().catch(() => {});
+  }, 30000);
 })();
 })();
 </script>
